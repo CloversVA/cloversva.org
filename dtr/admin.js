@@ -2,7 +2,7 @@ import {
   Timestamp, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipHtml, timesheetHtml } from './docs.js?v=18';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=23';
 import { setFileAudience, startAdminFiles } from './files.js?v=13';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { db } from './firebase.js?v=2';
@@ -10,8 +10,8 @@ import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, invoiceLines, matchesName,
   paidMs, payFor, payPeriods, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
-} from './report.js?v=13';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=19';
+} from './report.js?v=14';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=25';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -23,7 +23,8 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // phpRate: the VA's peso pay per hour, used on payslips.
 // What the client is billed is set separately in Client invoices > VA rates and kept in settings/clientRates, so changing
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate'];
+// authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
 let clientRates = {}; // email -> USD/hr billed to the client
 const clientRateOf = (email) => {
@@ -198,6 +199,7 @@ function openVaEditor(va) {
   $('vaUsd').value = va.usdRate ?? '';
   $('vaStart').value = va.startDate ?? '';
   $('vaRole').value = va.role;
+  $('vaAuthApp').checked = va.authApp === true;
   $('vaProfile').replaceChildren(el('dd', { className: 'muted', textContent: 'Loading...' }));
   editingProfile = null;
   show('vaFullNameLabel', false);
@@ -259,6 +261,7 @@ $('vaForm').onsubmit = async (e) => {
     phpRate: round2(Number($('vaPhp').value) || 0),
     usdRate: round3(Number($('vaUsd').value) || 0),
     startDate: $('vaStart').value,
+    authApp: $('vaAuthApp').checked,
   };
   try {
     await setDoc(doc(db, 'allowed', editingVa.email), record);
@@ -676,15 +679,32 @@ function payrollRow(slip, bank) {
 
   const status = el('span', { className: `pill ${slip.status}`, textContent: pending ? 'Pending' : `Paid ${fmtDay(dayKey(slip.paidAt.toDate(), BUSINESS_TZ))}` });
 
-  // Daily hours and the VA's bank details, shown under the row on request.
+  // Daily hours and the VA's bank details, shown under the row on request. Absences, leave and holidays are
+  // tagged the same way as on the payslip PDF; they are looked up the first time Details is opened.
   const bankText = bank ? `${bank.bankName} · ${bank.accountName} · ${bank.accountNumber}` : 'No bank details yet';
+  const dayBox = el('div', {}, el('span', { className: 'muted', textContent: 'Loading...' }));
   const detailsRow = el('tr', { className: 'day-list', hidden: true }, el('td', { colSpan: 7 },
     el('p', { className: 'pay-bank' }, el('strong', { textContent: 'Bank: ' }), el('span', { className: bank ? '' : 'muted', textContent: bankText })),
-    slip.days?.length
-      ? el('ul', {}, ...slip.days.map((x) => el('li', { textContent: `${fmtWeekday(x.day)}: ${hmFromHours(x.hours)}` })))
-      : el('span', { className: 'muted', textContent: 'No daily breakdown saved for this payslip. Click "Recount hours" at the top to add it.' })));
+    dayBox));
+  let daysLoaded = false;
+  const loadDays = async () => {
+    daysLoaded = true;
+    const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
+    const { list, absent } = payslipDays(slip, { ...info, startDate: vas.get(slip.email)?.startDate ?? '' });
+    const items = list.map((x) => el('li', { className: x.kind ?? '' },
+      `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
+      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : [])));
+    dayBox.replaceChildren(
+      ...(slip.days?.length ? [] : [el('p', { className: 'muted', textContent: 'No daily breakdown saved for this payslip. Click "Recount hours" at the top to add it.' })]),
+      ...(items.length ? [el('ul', {}, ...items)] : []),
+      ...(absent ? [el('p', { className: 'muted', textContent: `No clock-in: ${absent} day${absent === 1 ? '' : 's'}. Not counted in the hours or amount.` })] : []));
+  };
   const details = btn('Details', { ariaExpanded: 'false' });
-  details.onclick = () => { detailsRow.hidden = !detailsRow.hidden; details.ariaExpanded = String(!detailsRow.hidden); };
+  details.onclick = () => {
+    detailsRow.hidden = !detailsRow.hidden;
+    details.ariaExpanded = String(!detailsRow.hidden);
+    if (!detailsRow.hidden && !daysLoaded) loadDays().catch((err) => { daysLoaded = false; showError(err); });
+  };
 
   // Everything for one payslip on one line: who, the numbers, the status, then the buttons.
   const who = el('div', { className: 'pay-who' }, el('strong', { textContent: slip.name }),
@@ -994,7 +1014,7 @@ function renderInvoiceRates() {
       el('summary', {}, el('strong', { textContent: client }),
         el('span', { className: 'muted', textContent: ` · ${list.length} VA${list.length === 1 ? '' : 's'}${missing ? ` · ${missing} without a rate` : ''}` })),
       el('div', { className: 'scroll' }, el('table', {},
-        el('thead', {}, el('tr', {}, el('th', { textContent: 'VA' }), el('th', { textContent: 'Position' }), el('th', { textContent: 'USD/hr' }), el('th'))),
+        el('thead', {}, el('tr', {}, el('th', { textContent: 'VA' }), el('th', { textContent: 'Position' }), el('th', { className: 'num', textContent: 'USD/hr' }), el('th'))),
         el('tbody', {}, ...list.map(rateRow)))),
     );
     return box;
@@ -1002,25 +1022,58 @@ function renderInvoiceRates() {
 }
 
 function rateRow(va) {
-  const input = el('input', { type: 'number', min: 0, max: 1000, step: 0.001, value: clientRateOf(va.email) || '', placeholder: '0.00', ariaLabel: `Client USD rate for ${va.name}` });
-  const save = el('button', { type: 'button', textContent: 'Save' });
+  const rate = clientRateOf(va.email);
+  const edit = el('button', { type: 'button', textContent: 'Edit' });
+  edit.onclick = () => openRateEditor(va);
   const note = el('span', { className: 'muted', role: 'status', textContent: savedRates.has(va.email) ? ' Saved.' : '' });
-  input.oninput = () => { note.textContent = ''; };
-  save.onclick = async () => {
-    if (input.validity.badInput || !input.checkValidity()) { alert('Type the rate as a plain number, like 8 or 8.50, without commas or a $ sign.'); return; }
-    save.disabled = true;
-    try {
-      savedRates.add(va.email);
-      // Saved only for Client invoices; the VA's rate in Employee demographics is not changed.
-      await setDoc(CLIENT_RATES_DOC(), { rates: { [va.email]: round3(Number(input.value) || 0) } }, { merge: true });
-      note.textContent = ' Saved.';
-    } catch (err) {
-      savedRates.delete(va.email);
-      if (err.code === 'permission-denied') {
-        alert('Not saved: the database rules do not let admins save settings/clientRates yet. Send your developer the "match /settings" part of the Firestore rules.');
-      } else showError(err);
-    } finally { save.disabled = false; }
-  };
-  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } };
-  return el('tr', {}, cell(va.name), cell(va.position || ''), cell(input), cell(save, note));
+  return el('tr', {}, cell(va.name), cell(va.position || ''), numCell(rate ? formatUsd(rate) : 'Not set'), cell(edit, note));
 }
+
+let editingRateVa = null;
+
+function openRateEditor(va) {
+  editingRateVa = va;
+  savedRates.clear();
+  $('rateDialogName').textContent = va.name;
+  $('rateDialogEmail').textContent = va.email;
+  $('rateClient').value = va.clientName ?? '';
+  $('ratePosition').value = va.position ?? '';
+  $('rateUsd').value = clientRateOf(va.email) || '';
+  $('rateDialog').showModal();
+}
+
+$('rateCancel').onclick = () => $('rateDialog').close();
+
+$('rateForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const input = $('rateUsd');
+  if (input.validity.badInput || !input.checkValidity()) { alert('Type the rate as a plain number, like 8 or 8.50, without commas or a $ sign.'); return; }
+  const va = vas.get(editingRateVa.email) ?? editingRateVa; // latest record, in case it changed while open
+  const clientName = $('rateClient').value.trim();
+  const position = $('ratePosition').value.trim();
+  const rate = round3(Number(input.value) || 0);
+  if (!clientName && !confirm(`Remove ${va.name} from their client? They will no longer appear on that client's invoices.`)) return;
+  const save = e.target.querySelector('button.primary');
+  save.disabled = true;
+  try {
+    if (rate !== clientRateOf(va.email)) {
+      try {
+        // Saved only for Client invoices; the VA's rate in Employee demographics is not changed.
+        await setDoc(CLIENT_RATES_DOC(), { rates: { [va.email]: rate } }, { merge: true });
+      } catch (err) {
+        if (err.code === 'permission-denied') {
+          alert('Not saved: the database rules do not let admins save settings/clientRates yet. Send your developer the "match /settings" part of the Firestore rules.');
+          return;
+        }
+        throw err;
+      }
+    }
+    if (clientName !== (va.clientName ?? '') || position !== (va.position ?? '')) {
+      await setDoc(doc(db, 'allowed', va.email), pick({ ...va, clientName, position }));
+    }
+    savedRates.add(va.email);
+    if (clientName) openClients.add(clientName);
+    $('rateDialog').close();
+    renderInvoiceRates();
+  } catch (err) { showError(err); } finally { save.disabled = false; }
+};

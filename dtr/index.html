@@ -9,8 +9,8 @@
   <link rel="apple-touch-icon" href="/images/favicon/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=30">
-  <script type="module" src="app.js?v=50"></script>
+  <link rel="stylesheet" href="style.css?v=33">
+  <script type="module" src="app.js?v=59"></script>
 </head>
 <body>
   <header class="topbar">
@@ -177,22 +177,6 @@
             <h2>Birthdays and holidays</h2>
             <div id="celebrations"></div>
           </div>
-          <!-- Pinned cards with data-notice show a "new announcement" alert at sign-in for NEW_DAYS days (see board.js). -->
-          <div class="card" data-notice="welcome-margarita" data-date="2026-11-02" data-title="Welcome to the team, Ms. Margarita Khassandra!">
-            <h2>Welcome to the team, Ms. Margarita Khassandra!</h2>
-            <img class="board-poster" src="../images/welcome-margarita.jpg" alt="Welcome to our team! Ms. Margarita Khassandra, Team Trust. So glad you're here!" loading="lazy">
-            <p>Good evening, team!</p>
-            <p>Please join me in welcoming <strong>Ms. Margarita Khassandra</strong> to Clovers Virtual Assistance Services! 🍀💚</p>
-            <p>As part of <strong>Team Trust</strong>, we look forward to your contributions, collaboration, and commitment to our shared goals.</p>
-            <p>Welcome aboard, Ms. Margarita! Here's to growing and achieving success together!</p>
-          </div>
-          <div class="card">
-            <h2>Daylight saving time reminder</h2>
-            <video class="board-video" controls playsinline preload="metadata" poster="../images/dst-reminder.jpg">
-              <source src="../images/dst-reminder.mp4" type="video/mp4">
-            </video>
-            <p class="muted">US daylight saving time ends on Sunday, November 1, 2026: US clocks go back one hour, so your shift may start an hour later on the Philippine clock. Check your schedule with your client.</p>
-          </div>
           <div class="card">
             <h2>Coming up (next 45 days)</h2>
             <ul id="upcoming" class="plain-list"></ul>
@@ -202,6 +186,25 @@
             <h2>Announcements</h2>
             <p id="commentsOff" class="error" hidden>Emoji reactions and comment boxes are turned on for every announcement, but they are hidden because the Firestore database rules do not allow the "comments" collection yet. Only admins see this note. Once the rule is added, reload this page.</p>
             <div id="posts"></div>
+            <div id="pinnedPosts" hidden>
+              <!-- Hand-written announcements. data-date (YYYY-MM-DD) places each one in the Announcements list by date, newest first (see board.js).
+                   Cards that also have data-notice show a "new announcement" alert at sign-in for NEW_DAYS days. -->
+              <article class="post" data-notice="welcome-margarita" data-date="2026-11-02" data-title="Welcome to the team, Ms. Margarita Khassandra!">
+                <h3>Welcome to the team, Ms. Margarita Khassandra!</h3>
+                <img class="board-poster" src="../images/welcome-margarita.jpg" alt="Welcome to our team! Ms. Margarita Khassandra, Team Trust. So glad you're here!" loading="lazy">
+                <p>Good evening, team!</p>
+                <p>Please join me in welcoming <strong>Ms. Margarita Khassandra</strong> to Clovers Virtual Assistance Services! 🍀💚</p>
+                <p>As part of <strong>Team Trust</strong>, we look forward to your contributions, collaboration, and commitment to our shared goals.</p>
+                <p>Welcome aboard, Ms. Margarita! Here's to growing and achieving success together!</p>
+              </article>
+              <article class="post" data-date="2026-10-27" data-title="Daylight saving time reminder">
+                <h3>Daylight saving time reminder</h3>
+                <video class="board-video" controls playsinline preload="metadata" poster="../images/dst-reminder.jpg">
+                  <source src="../images/dst-reminder.mp4" type="video/mp4">
+                </video>
+                <p class="muted">US daylight saving time ends on Sunday, November 1, 2026: US clocks go back one hour, so your shift may start an hour later on the Philippine clock. Check your schedule with your client.</p>
+              </article>
+            </div>
             <p id="postsEmpty" class="muted" hidden>No announcements yet.</p>
           </div>
           <div class="card" data-admin hidden>
@@ -223,7 +226,7 @@
             <form id="leaveForm" class="stack narrow-form">
               <fieldset class="choice">
                 <legend>Type</legend>
-                <label><input type="radio" name="leaveType" value="leave" checked> Leave (unpaid), filed at least 14 days before</label>
+                <label><input type="radio" name="leaveType" value="leave" checked> Leave (unpaid), filed any time before the first day</label>
                 <label><input type="radio" name="leaveType" value="absence"> Absence (unpaid), any time, including past days</label>
               </fieldset>
               <label>First day <input id="leaveStart" type="date" required></label>
@@ -384,7 +387,7 @@
           </div>
           <div class="card">
             <h2>VA rates per client (USD)</h2>
-            <p class="muted">Click a client to open it. The USD rate is what the client is billed per hour; it is used on invoices and client copies. Saving a rate here does not change the VA's USD/hr in Employee demographics. Until you save one here, it starts from that VA's Employee demographics rate.</p>
+            <p class="muted">Click a client to open it, then click <b>Edit</b> next to a VA to change their client, position or USD rate. The USD rate is what the client is billed per hour; it is used on invoices and client copies. Saving a rate here does not change the VA's USD/hr in Employee demographics. Until you save one here, it starts from that VA's Employee demographics rate.</p>
             <div id="invRates"></div>
             <p id="invRatesEmpty" class="muted" hidden>No VAs are assigned to a client yet (Employee demographics &gt; Edit).</p>
           </div>
@@ -527,6 +530,7 @@
       <label>Hourly rate, USD <input id="vaUsd" type="number" min="0" max="1000" step="0.001"></label>
       <label>Start date <input id="vaStart" type="date"></label>
       <label>Role <select id="vaRole"><option value="va">VA</option><option value="admin">Admin</option></select></label>
+      <label class="check"><span><input type="checkbox" id="vaAuthApp"> Can use the Auth app (patient files, cloversva.org/reauth)</span></label>
       <h3>Personal information (entered by the VA)</h3>
       <label id="vaFullNameLabel" hidden>Full name (only admins can change it) <input id="vaFullName" maxlength="100"></label>
       <dl class="details" id="vaProfile"></dl>
@@ -538,6 +542,21 @@
       <div class="row">
         <button class="primary" value="save">Save</button>
         <button type="button" id="vaCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="rateDialog">
+    <form id="rateForm" method="dialog">
+      <h2>Edit <span id="rateDialogName"></span></h2>
+      <p class="muted" id="rateDialogEmail"></p>
+      <label>Client / clinic / company <input id="rateClient" maxlength="100" list="clientList"></label>
+      <label>Position <input id="ratePosition" maxlength="100"></label>
+      <label>USD rate billed to the client, per hour <input id="rateUsd" type="number" min="0" max="1000" step="0.001" placeholder="0.00"></label>
+      <p class="muted">The USD rate is used only on client invoices and client copies; it does not change the VA's USD/hr in Employee demographics. Client and position are the same as in Employee demographics, so changing them here changes them there too.</p>
+      <div class="row">
+        <button class="primary" value="save">Save</button>
+        <button type="button" id="rateCancel">Cancel</button>
       </div>
     </form>
   </dialog>

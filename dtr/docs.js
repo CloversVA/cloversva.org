@@ -1,6 +1,6 @@
 // Printable documents (payslip, invoice, certificate, timesheet), opened in a new tab where
 // the browser's "Save as PDF" turns them into files. Every value goes through esc().
-import { dayKey, esc, formatHM, formatPhp, formatUsd, hmFromHours, round2, round3 } from './report.js?v=13';
+import { dayKey, esc, formatHM, formatPhp, formatUsd, hmFromHours, round2, round3 } from './report.js?v=14';
 
 export const COMPANY = {
   legalName: 'Clovers Virtual Assistance Services',
@@ -47,23 +47,29 @@ function page(title, body, extraCss = '') {
   h1 { font-family: Poppins, sans-serif; letter-spacing: .3em; color: #81be39; text-align: center; margin: 24px 0; }
   .label { font-family: Poppins, sans-serif; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; color: #33453a; }
   table.grid { width: 100%; border-collapse: collapse; margin: 20px 0; }
-  .grid th { background: #344f1f; color: #fff; font-family: Poppins, sans-serif; padding: 10px 8px; text-align: left; }
-  .grid td { border: 1px solid #d9e0d4; padding: 8px; }
+  .grid th { background: #344f1f; color: #fff; font-family: Poppins, sans-serif; padding: 10px 8px; text-align: center; }
+  .grid td { border: 1px solid #d9e0d4; padding: 8px; text-align: center; }
   .grid tfoot td { background: #344f1f; color: #fff; font-weight: 700; }
-  .num { text-align: right; white-space: nowrap; }
+  .num { text-align: center; white-space: nowrap; }
   .meta td { padding: 2px 16px 2px 0; vertical-align: top; }
   .footer { text-align: center; margin-top: 40px; font-family: Poppins, sans-serif; font-weight: 600; letter-spacing: .06em; }
   .footer .thanks { color: #81be39; }
   .footer .contact { color: #0a5a2e; }
   .sign { margin-top: 48px; }
-  .sign .line { width: 240px; border-bottom: 1px solid #152318; height: 36px; }
-  .sign .sig { display: block; height: 80px; margin: 0 0 -46px 10px; mix-blend-mode: multiply; position: relative; }
+  .sign .line { width: 240px; border-bottom: 1px solid #152318; height: 36px; position: relative; z-index: 1; }
+  .sign .line + div { margin-top: 10px; }
+  /* The signature sits on the line, dipping just below it; the line is drawn on top so it never gets covered,
+     and the name starts below the dip so the two never overlap. */
+  .sign .sig { display: block; height: 70px; max-width: 220px; object-fit: contain; object-position: left bottom;
+    margin: 0 0 -42px 10px; mix-blend-mode: multiply; position: relative; z-index: 0; }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #fde9c8; color: #7a4a00; font-size: 12px; font-weight: 600; }
   tr.leave td { background: #fff8ec; }
   tr.absent td { background: #fdeeee; }
   tr.absent .tag { background: #f8d4d4; color: #8a1c1c; }
   tr.before td { background: #f3f4f2; color: #5b6660; }
   tr.before .tag { background: #e2e5e0; color: #3d4741; }
+  tr.short td { background: #fdf3ee; }
+  tr.short .tag { background: #fbdcc8; color: #8a3a0c; }
   .toolbar { text-align: center; padding: 12px; background: #eef6e2; }
   .toolbar button { font: 600 14px Poppins, sans-serif; padding: 8px 18px; border-radius: 8px; border: 0; background: #0a5a2e; color: #fff; cursor: pointer; }
   @media print { .toolbar { display: none; } }
@@ -75,17 +81,21 @@ function page(title, body, extraCss = '') {
 </body></html>`;
 }
 
-const footer = `<div class="footer"><div class="thanks">THANK YOU FOR YOUR BUSINESS</div>
-<div class="contact">${esc(COMPANY.shortName)}, ${esc(COMPANY.phone)} - ${esc(COMPANY.email)}</div></div>`;
+const footerFor = (email) => `<div class="footer"><div class="thanks">THANK YOU FOR YOUR BUSINESS</div>
+<div class="contact">${esc(COMPANY.shortName)}, ${esc(COMPANY.phone)} - ${esc(email)}</div></div>`;
+const footer = footerFor(COMPANY.email);
 
 // The day-by-day table on payslips. info = { leaves, holidays, startDate } (see payslipDayInfo in requests.js):
 // - approved leave/absence days get their request's tag;
-// - any other weekday with no clock-in is tagged "Absent (no clock-in)", or "Holiday" if it is on the holiday list.
+// - any other weekday with no clock-in is tagged "No clock-in", or "Holiday" if it is on the holiday list.
 // Weekdays before the VA's start date are tagged "Before start date"; days after yesterday (Eastern Time) are not marked. Payslips with typed-in hours
 // (no daily breakdown) only show leave days, since there is nothing to compare against.
-function dailyTable(slip, { leaves = [], holidays = [], startDate = '' } = {}) {
+// payslipDays returns the tagged day list (also used by the Details list in VA invoices); dailyTable prints it.
+const FULL_DAY_HOURS = 8;
+
+export function payslipDays(slip, { leaves = [], holidays = [], startDate = '' } = {}) {
   const rows = new Map((slip.days ?? []).map((x) => [x.day, { hours: x.hours, tag: '' }]));
-  for (const l of leaves) rows.set(l.day, { hours: rows.get(l.day)?.hours ?? 0, tag: l.label });
+  for (const l of leaves) rows.set(l.day, { hours: rows.get(l.day)?.hours ?? 0, tag: l.label, kind: 'leave' });
   let absent = 0;
   let holidayCount = 0;
   if (slip.days?.length || !slip.hours) {
@@ -95,25 +105,40 @@ function dailyTable(slip, { leaves = [], holidays = [], startDate = '' } = {}) {
       const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
       if (weekday === 0 || weekday === 6 || rows.has(day)) continue;
       if (startDate && day < startDate) { rows.set(day, { hours: 0, tag: 'Before start date', kind: 'before' }); continue; }
-      if (holidayOn.has(day)) { rows.set(day, { hours: 0, tag: `Holiday: ${holidayOn.get(day)}` }); holidayCount += 1; }
-      else { rows.set(day, { hours: 0, tag: 'Absent (no clock-in)', kind: 'absent' }); absent += 1; }
+      if (holidayOn.has(day)) { rows.set(day, { hours: 0, tag: `Holiday: ${holidayOn.get(day)}`, kind: 'leave' }); holidayCount += 1; }
+      else { rows.set(day, { hours: 0, tag: 'No clock-in', kind: 'absent' }); absent += 1; }
     }
   }
-  if (!rows.size) return '';
-  const list = [...rows].sort(([x], [y]) => x.localeCompare(y));
+  // Weekdays with some clocked time but less than a full 8-hour day (and no leave tag) are marked as a late log-in deduction.
+  let short = 0;
+  for (const [day, r] of rows) {
+    const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
+    if (r.tag || !r.hours || r.hours >= FULL_DAY_HOURS || weekday === 0 || weekday === 6) continue;
+    rows.set(day, { ...r, tag: 'Deduction due to late log in', kind: 'short' });
+    short += 1;
+  }
+  const list = [...rows].sort(([x], [y]) => x.localeCompare(y)).map(([day, r]) => ({ day, ...r }));
+  return { list, absent, short, holidayCount, leaveCount: leaves.length };
+}
+
+function dailyTable(slip, info = {}) {
+  const { list, absent, short, holidayCount, leaveCount } = payslipDays(slip, info);
+  const startDate = info.startDate ?? '';
+  if (!list.length) return '';
   const notes = [
-    leaves.length ? `Approved leave and absence days: <b>${leaves.length}</b>` : '',
-    absent ? `Absent with no clock-in: <b>${absent}</b>` : '',
+    leaveCount ? `Approved leave and absence days: <b>${leaveCount}</b>` : '',
+    absent ? `Days with no clock-in: <b>${absent}</b>` : '',
     holidayCount ? `Holidays with no clock-in: <b>${holidayCount}</b>` : '',
   ].filter(Boolean);
   return `<p class="label">Daily hours (Eastern Time)</p>
 <table class="grid">
   <thead><tr><th>Date</th><th class="num">Hours (H:MM)</th><th>Note</th></tr></thead>
-  <tbody>${list.map(([day, r]) => `<tr${r.tag ? ` class="${r.kind ?? 'leave'}"` : ''}><td>${esc(longDate(fromDay(day)))}</td>
+  <tbody>${list.map((r) => `<tr${r.tag ? ` class="${r.kind}"` : ''}><td>${esc(longDate(fromDay(r.day)))}</td>
     <td class="num">${r.hours ? esc(hmFromHours(r.hours)) : '-'}</td><td>${r.tag ? `<span class="tag">${esc(r.tag)}</span>` : ''}</td></tr>`).join('')}</tbody>
 </table>
-${startsLate(slip, startDate) ? `<p>Start date: <b>${esc(longDate(fromDay(startDate)))}</b>. Weekdays before it are marked "Before start date", not absent.</p>` : ''}
-${notes.length ? `<p>${notes.join(' &middot; ')}. These days have no clocked hours, so they are not counted in the hours or amount above.</p>` : ''}`;
+${startsLate(slip, startDate) ? `<p>Start date: <b>${esc(longDate(fromDay(startDate)))}</b>. Weekdays before it are marked "Before start date", not "No clock-in".</p>` : ''}
+${notes.length ? `<p>${notes.join(' &middot; ')}. These days have no clocked hours, so they are not counted in the hours or amount above.</p>` : ''}
+${short ? `<p>Days with less than ${FULL_DAY_HOURS} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
 }
 
 // True when the VA started (was hired) after the first day of this pay period.
@@ -232,7 +257,8 @@ ${footer}`, `
 }
 
 // The leave request letter an admin sends to the VA's client for approval.
-// Signed as CloversVA Admin rather than by the individual admin who sends it.
+// It comes from Human Resources (not the individual admin who sends it) and has no sender signature block.
+const HR = { name: 'Human Resources', email: 'humanresources@cloverva.org' };
 // request: the leaveRequests doc with requestedAt as a Date and typeLabel; va: {fullName, position, clientName}.
 export function leaveLetterHtml({ request: r, va }) {
   const days = Math.round((Date.parse(r.endDay) - Date.parse(r.startDay)) / 86_400_000) + 1;
@@ -244,7 +270,7 @@ export function leaveLetterHtml({ request: r, va }) {
 <table class="meta">
   <tr><td class="label">Date</td><td>${esc(longDate(new Date()))}</td></tr>
   <tr><td class="label">To</td><td>${esc(va.clientName)}</td></tr>
-  <tr><td class="label">From</td><td>CloversVA Admin, ${esc(COMPANY.legalName)}</td></tr>
+  <tr><td class="label">From</td><td>${esc(HR.name)}, ${esc(COMPANY.legalName)}</td></tr>
   <tr><td class="label">Subject</td><td>Leave request of ${esc(va.fullName)}</td></tr>
 </table>
 <p style="margin-top:24px">Dear ${esc(va.clientName)},</p>
@@ -261,9 +287,7 @@ or reply with your decision.</p>
     <tr><td class="label">Filed on</td><td>${esc(longDate(r.requestedAt))}</td></tr>
   </tbody>
 </table>
-<p>Thank you for your time. Please contact us at ${esc(COMPANY.email)} if you have any questions.</p>
-<div class="sign" style="margin-top:24px"><div>Sincerely,</div><div class="line"></div>
-  <div>CloversVA Admin</div><div>${esc(COMPANY.legalName)}</div></div>
+<p>Thank you for your time. Please contact us at ${esc(HR.email)} if you have any questions.</p>
 <div class="decision">
   <p class="label">Client decision</p>
   <p>${box} Approved &nbsp;&nbsp;&nbsp; ${box} Not approved</p>
@@ -273,7 +297,7 @@ or reply with your decision.</p>
     <div><div class="line short"></div><div>Date</div></div>
   </div>
 </div>
-${footer}`, `
+${footerFor(HR.email)}`, `
   .decision { margin-top: 32px; border: 1px solid #d9e0d4; border-radius: 8px; padding: 12px 16px; }
   .decision .box { display: inline-block; width: 14px; height: 14px; border: 1.5px solid #152318; vertical-align: -2px; margin-right: 4px; }
   .decision .fill { display: inline-block; width: 75%; border-bottom: 1px solid #152318; }
