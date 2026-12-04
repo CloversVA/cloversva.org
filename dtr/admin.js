@@ -2,20 +2,21 @@ import {
   Timestamp, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=23';
-import { setFileAudience, startAdminFiles } from './files.js?v=13';
+import { emailOfKey, jobForClient, jobsOf, newJobId, withJobChanges } from './clients.js?v=1';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=24';
+import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, invoiceLines, matchesName,
   paidMs, payFor, payPeriods, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
-} from './report.js?v=14';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=25';
+} from './report.js?v=15';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=26';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
-} from './ui.js?v=13';
+} from './ui.js?v=14';
 
 const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under Company details
 
@@ -24,17 +25,25 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // What the client is billed is set separately in Client invoices > VA rates and kept in settings/clientRates, so changing
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp'];
+// extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
-let clientRates = {}; // email -> USD/hr billed to the client
-const clientRateOf = (email) => {
-  const saved = clientRates[email];
-  return saved !== undefined && saved !== null ? Number(saved) || 0 : Number(vas.get(email)?.usdRate) || 0;
+let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
+const clientRateOf = (key) => {
+  const saved = clientRates[key];
+  return saved !== undefined && saved !== null ? Number(saved) || 0 : jobByKey(key)?.usdRate || 0;
 };
 const pick = (o) => Object.fromEntries(VA_FIELDS.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 
 let me = null;
 let vas = new Map(); // email -> allowed record, kept live
+
+// Jobs: one per VA per client (see clients.js).
+const allJobs = () => [...vas.values()].flatMap(jobsOf);
+const jobByKey = (key) => jobsOf(vas.get(emailOfKey(key))).find((j) => j.key === key);
+const jobOfShift = (s) => jobForClient(vas.get(s.email), s.client);
+const slipKey = (slip) => slip.key ?? slip.email; // payslips made before VAs could have several clients have no key
+const allClients = () => [...new Set(allJobs().map((j) => j.clientName).filter(Boolean))].sort();
 
 export function startAdmin(signedIn, track) {
   me = signedIn;
@@ -54,7 +63,7 @@ export function startAdmin(signedIn, track) {
     renderVas();
     renderNow(); // names and clients on "On the clock" come from these records
     setFileAudience([...vas.values()]);
-    const clients = [...new Set([...vas.values()].map((v) => v.clientName).filter(Boolean))].sort();
+    const clients = allClients();
     $('clientList').replaceChildren(...clients.map((c) => el('option', { value: c })));
     const current = $('invClient').value;
     $('invClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
@@ -163,24 +172,108 @@ function renderRequests(snap) {
   }));
 }
 
+// One row per VA per client: a VA with two clients under the same email has two rows, both with that email.
 function renderVas() {
-  const rows = [...vas.values()].sort((a, b) => a.name.localeCompare(b.name));
-  $('vaRows').replaceChildren(...rows.map((va) => {
+  const rows = [...vas.values()].sort((a, b) => a.name.localeCompare(b.name)).flatMap(jobsOf);
+  $('vaRows').replaceChildren(...rows.map((job) => {
+    const va = vas.get(job.email);
     const self = va.email === me.email;
-    const edit = el('button', { textContent: 'Edit', disabled: self, title: self ? 'Another admin has to edit your own record' : '' });
+    const locked = { disabled: self, title: self ? 'Another admin has to edit your own record' : '' };
+    const who = el('div', {}, el('div', { textContent: va.name }), el('div', { className: 'muted', textContent: va.email }));
+    const cells = [cell(who), cell(job.clientName), cell(job.position), numCell(job.usdRate ? formatUsd(job.usdRate) : ''),
+      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated')];
+    if (!job.first) {
+      const edit = el('button', { textContent: 'Edit', ...locked });
+      edit.onclick = () => openJobEditor(va, job);
+      const remove = el('button', { className: 'danger', textContent: 'Remove', ...locked });
+      remove.onclick = () => removeJob(va, job);
+      return el('tr', { className: 'extra-client' }, ...cells, cell(edit, ' ', remove));
+    }
+    const edit = el('button', { textContent: 'Edit', ...locked });
     edit.onclick = () => openVaEditor(va);
+    const add = el('button', { textContent: 'Add client', ...locked, title: self ? locked.title : 'Another client for this person, under the same email' });
+    add.onclick = () => openJobEditor(va, null);
     const toggle = el('button', { textContent: va.active ? 'Deactivate' : 'Reactivate', disabled: self });
     toggle.onclick = () => setDoc(doc(db, 'allowed', va.email), pick({ ...va, active: !va.active })).catch(showError);
-    const who = el('div', {}, el('div', { textContent: va.name }), el('div', { className: 'muted', textContent: va.email }));
-    return el('tr', {}, cell(who), cell(va.clientName || ''), cell(va.position || ''),
-      numCell(va.usdRate ? formatUsd(va.usdRate) : ''),
-      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated'), cell(edit, ' ', toggle));
+    return el('tr', {}, ...cells, cell(edit, ' ', add, ' ', toggle));
   }));
+}
+
+// ---------- A VA's other clients (same email) ----------
+
+let jobVa = null; // the VA whose client is being added or edited
+let jobEditing = null; // the job being edited, or null when adding
+
+// job null = add a client: starts from the VA's first client's details so only what differs needs changing.
+function openJobEditor(va, job) {
+  jobVa = va;
+  jobEditing = job;
+  const from = job ?? jobsOf(va)[0];
+  $('jobDialogTitle').textContent = job ? 'Edit client for' : 'Add a client for';
+  $('jobDialogName').textContent = `${va.name} (${va.email})`;
+  $('jobClient').value = job ? job.clientName : '';
+  $('jobPosition').value = from.position;
+  $('jobPhp').value = from.phpRate || '';
+  $('jobUsd').value = from.usdRate || '';
+  $('jobStart').value = job ? job.startDate : '';
+  $('jobDialog').showModal();
+  $('jobClient').focus();
+}
+
+$('jobCancel').onclick = () => $('jobDialog').close();
+
+$('jobForm').onsubmit = async (e) => {
+  e.preventDefault();
+  if ($('jobPhp').validity.badInput || $('jobUsd').validity.badInput) {
+    alert('Type each rate as a plain number, like 400 or 1000.50, without commas or ₱/$ signs.');
+    return;
+  }
+  const va = vas.get(jobVa.email);
+  if (!va) { $('jobDialog').close(); return; }
+  const clientName = $('jobClient').value.trim();
+  if (!clientName) { alert('Type the client for this job.'); return; }
+  const clash = jobsOf(va).find((j) => j.key !== jobEditing?.key && j.clientName.toLowerCase() === clientName.toLowerCase());
+  if (clash) { alert(`${va.name} already has ${clash.clientName}. Click Edit on that row instead.`); return; }
+  const fields = {
+    clientName,
+    position: $('jobPosition').value.trim(),
+    phpRate: round2(Number($('jobPhp').value) || 0),
+    usdRate: round3(Number($('jobUsd').value) || 0),
+    startDate: $('jobStart').value,
+  };
+  if (!(fields.phpRate > 0) && va.role === 'va'
+    && !confirm(`${va.name} has no PHP hourly rate for ${clientName}, so payslips for it will show ₱0.00. Save anyway?`)) return;
+  if (jobEditing && jobEditing.clientName !== clientName && !confirm(`Shifts already clocked for ${jobEditing.clientName} stay under that name `
+    + `and will count toward ${va.name}'s first client (${va.clientName || 'no client'}). Change the client to ${clientName} anyway?`)) return;
+  const record = jobEditing ? withJobChanges(va, jobEditing.key, fields)
+    : { ...va, extraClients: [...(va.extraClients ?? []), { id: newJobId(), ...fields }] };
+  try {
+    await setDoc(doc(db, 'allowed', va.email), pick(record));
+    $('jobDialog').close();
+  } catch (err) {
+    if (err.code === 'permission-denied') {
+      showError({ message: 'Not saved: the database rules do not allow a second client on the same email yet. The Firestore rule for "allowed" needs to accept the extraClients field.' });
+    } else showError(err);
+  }
+};
+
+async function removeJob(va, job) {
+  if (!confirm(`Remove ${job.clientName} from ${va.name}? Their first client (${va.clientName || 'no client'}) and existing shifts and payslips stay. `
+    + `Shifts already clocked for ${job.clientName} will count toward their first client.`)) return;
+  const extraClients = (va.extraClients ?? []).filter((x) => x.id !== job.extraId);
+  try {
+    await setDoc(doc(db, 'allowed', va.email), pick({ ...va, extraClients }));
+  } catch (err) { showError(err); }
 }
 
 $('addForm').onsubmit = async (e) => {
   e.preventDefault();
   const email = $('newEmail').value.trim().toLowerCase();
+  // Adding an email that is already listed would replace that person's record and wipe their client and rates.
+  if (vas.has(email)) {
+    alert(`${email} is already in Employee demographics (${vas.get(email).name}). To give them another client, click "Add client" on their row.`);
+    return;
+  }
   try {
     await setDoc(doc(db, 'allowed', email), { name: $('newName').value.trim(), role: $('newRole').value, active: true });
     e.target.reset();
@@ -254,6 +347,9 @@ $('vaForm').onsubmit = async (e) => {
     alert('Fill in all three bank details (bank, account name and account number), or leave all three as they were.');
     return;
   }
+  const sameAsOther = (vas.get(editingVa.email)?.extraClients ?? [])
+    .find((x) => $('vaClient').value.trim() && x.clientName.toLowerCase() === $('vaClient').value.trim().toLowerCase());
+  if (sameAsOther) { alert(`${sameAsOther.clientName} is already one of this person's other clients (its own row in the list). Pick a different client here.`); return; }
   const record = {
     name: $('vaName').value.trim(),
     role: $('vaRole').value,
@@ -264,9 +360,10 @@ $('vaForm').onsubmit = async (e) => {
     usdRate: round3(Number($('vaUsd').value) || 0),
     startDate: $('vaStart').value,
     authApp: $('vaAuthApp').checked,
+    extraClients: vas.get(editingVa.email)?.extraClients, // other clients are edited on their own rows; keep them
   };
   try {
-    await setDoc(doc(db, 'allowed', editingVa.email), record);
+    await setDoc(doc(db, 'allowed', editingVa.email), pick(record));
     const fullName = $('vaFullName').value.trim();
     if (editingProfile && fullName && fullName !== editingProfile.fullName) {
       await updateDoc(doc(db, 'profiles', editingVa.email), { fullName });
@@ -299,7 +396,7 @@ $('bankXlsxBtn').onclick = async () => {
     const rows = [['Name', 'Email', 'Client', 'Position', 'Role', 'Status', 'Bank', 'Account name', 'Account number']];
     people.forEach((va, i) => {
       const b = banks[i];
-      rows.push([va.name, va.email, va.clientName || '', va.position || '', va.role === 'admin' ? 'Admin' : 'VA',
+      rows.push([va.name, va.email, jobsOf(va).map((j) => j.clientName).filter(Boolean).join(', '), jobsOf(va).map((j) => j.position).filter(Boolean).join(', '), va.role === 'admin' ? 'Admin' : 'VA',
         va.active ? 'Active' : 'Deactivated', b?.bankName ?? 'No bank details yet', b?.accountName ?? '', String(b?.accountNumber ?? '')]);
     });
     const XLSX = await loadXlsx();
@@ -332,14 +429,14 @@ function lastFirst(name = '') {
 let nowList = [];
 let nowSort = { key: 'name', dir: 1 };
 
-// Every client a VA works for: their own record's client, plus the client on any other active record with the same
-// name (a VA with more than one client has one record per client).
+// Every client a VA works for: their record's clients (see clients.js), plus the client on any other active record
+// with the same name (from before one email could have several clients, a VA had one record per client).
 const sameName = (a = '', b = '') => a.trim().toLowerCase() === b.trim().toLowerCase();
 function clientsOf(email) {
   const va = vas.get(email);
   if (!va) return [];
   const others = [...vas.values()].filter((v) => v.email !== email && v.active && sameName(v.name, va.name));
-  return [...new Set([va.clientName, ...others.map((v) => v.clientName)].filter(Boolean))];
+  return [...new Set([va, ...others].flatMap(jobsOf).map((j) => j.clientName).filter(Boolean))];
 }
 
 function renderNow() {
@@ -379,7 +476,7 @@ let tsSort = { key: 'clockIn', dir: 1 };
 // Client dropdown: every client in Employee demographics, plus any client on the shifts loaded (e.g. a VA who has since moved).
 function fillTsClients() {
   const current = $('tsClient').value;
-  const clients = [...new Set([...[...vas.values()].map((v) => v.clientName), ...tsShifts.map((s) => s.client)].filter(Boolean))].sort();
+  const clients = [...new Set([...allClients(), ...tsShifts.map((s) => s.client)].filter(Boolean))].sort();
   $('tsClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }),
     ...clients.map((c) => el('option', { value: c, textContent: c })));
   if (clients.includes(current)) $('tsClient').value = current;
@@ -390,7 +487,10 @@ const matchesClient = (s) => !$('tsClient').value || s.client === $('tsClient').
 
 // The filtered, sorted shifts currently on screen; the CSV and PDF use exactly these.
 const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesClient(s) && matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
-const totalsOf = (shifts) => summarize(shifts).map((r) => ({ ...r, clientName: vas.get(r.email)?.clientName || '' }));
+// Totals: one row per VA per client, so a VA with two clients gets a row for each.
+const totalsOf = (shifts) => summarize(shifts, (s) => jobOfShift(s)?.key ?? s.email)
+  .map((r) => ({ ...r, clientName: jobByKey(r.key)?.clientName ?? vas.get(r.email)?.clientName ?? '' }))
+  .sort((a, b) => a.name.localeCompare(b.name) || a.clientName.localeCompare(b.clientName));
 
 let tsLeave = [];
 
@@ -417,7 +517,7 @@ function renderTimesheet() {
     edit.onclick = () => openShiftEditor(s);
     const del = el('button', { className: 'danger', textContent: 'Delete' });
     del.onclick = () => deleteShift(s);
-    return el('tr', {}, cell(s.name), cell(fmt(s.clockIn)),
+    return el('tr', {}, cell(s.name), cell(s.client), cell(fmt(s.clockIn)),
       cell(s.clockOut ? fmt(s.clockOut) : 'Open'), cell(s.clockOut ? formatHM(s.clockOut - s.clockIn) : ''),
       cell(s.clockOut ? formatHM(paidMs(s)) : '', s.otHours ? el('span', { className: 'muted', textContent: ` incl. ${s.otHours} h OT` }) : null),
       cell(edit, ' ', del, s.edited ? el('span', { className: 'muted', textContent: ' edited' }) : null));
@@ -471,7 +571,7 @@ const exportName = (ext) => {
 
 $('csvBtn').onclick = () => {
   const shown = shownShifts();
-  downloadText(exportName('csv'), `${rowsToCsv(totalsRows(summarize(shown)))}\r\n\r\n${rowsToCsv(shiftRows(shown, fmt))}`);
+  downloadText(exportName('csv'), `${rowsToCsv(totalsRows(totalsOf(shown)))}\r\n\r\n${rowsToCsv(shiftRows(shown, fmt))}`);
 };
 
 $('xlsxBtn').onclick = async () => {
@@ -479,7 +579,7 @@ $('xlsxBtn').onclick = async () => {
   try {
     const XLSX = await loadXlsx();
     const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(totalsRows(summarize(shown))), 'Totals');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(totalsRows(totalsOf(shown))), 'Totals');
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(shiftRows(shown, fmt)), 'Shifts');
     XLSX.writeFile(book, exportName('xlsx'));
   } catch (err) { showError(err); }
@@ -492,18 +592,19 @@ $('tsPrintBtn').onclick = () => {
 
 // ---------- Add a shift by hand ----------
 
+// One choice per VA per client, so the shift is saved under the right client.
 function fillAddShiftVas() {
   const current = $('addShiftVa').value;
-  const list = [...vas.values()].filter((v) => v.active).sort((a, b) => a.name.localeCompare(b.name));
+  const list = allJobs().filter((j) => j.active).sort((a, b) => a.name.localeCompare(b.name) || (b.first - a.first));
   $('addShiftVa').replaceChildren(el('option', { value: '', textContent: 'Choose a VA' }),
-    ...list.map((v) => el('option', { value: v.email, textContent: `${v.name}${v.clientName ? ` (${v.clientName})` : ''}` })));
-  if (vas.has(current)) $('addShiftVa').value = current;
+    ...list.map((j) => el('option', { value: j.key, textContent: `${j.name}${j.clientName ? ` (${j.clientName})` : ''}` })));
+  if (list.some((j) => j.key === current)) $('addShiftVa').value = current;
 }
 
 // Saved like a normal clock-in, plus an entry in the shift's change history saying who added it and why.
 $('addShiftForm').onsubmit = async (e) => {
   e.preventDefault();
-  const va = vas.get($('addShiftVa').value);
+  const va = jobByKey($('addShiftVa').value);
   if (!va) { alert('Choose a VA first.'); return; }
   const clockIn = fromDateTimeInput($('addShiftIn').value);
   const clockOut = fromDateTimeInput($('addShiftOut').value);
@@ -592,7 +693,21 @@ $('editForm').onsubmit = async (e) => {
 
 // ---------- Payroll ----------
 
-const slipId = (periodStart, email) => `${periodStart}_${email}`;
+// One payslip per VA per client per period. key: the job key (the email for a VA's first client, see clients.js).
+const slipId = (periodStart, key) => `${periodStart}_${key}`;
+const slipRef = (slip) => doc(db, 'payslips', slipId(slip.periodStart, slipKey(slip)));
+const startDateOf = (slip) => jobByKey(slipKey(slip))?.startDate ?? vas.get(slip.email)?.startDate ?? '';
+
+// Saves new rates on the VAs' records. changes: [[job key, {phpRate}], ...]; several jobs of one VA become one write.
+function saveJobRates(b, changes) {
+  const records = new Map();
+  for (const [key, fields] of changes) {
+    const email = emailOfKey(key);
+    const va = records.get(email) ?? vas.get(email);
+    if (va && jobByKey(key)) records.set(email, withJobChanges(va, key, fields));
+  }
+  for (const [email, record] of records) b.set(doc(db, 'allowed', email), pick(record));
+}
 const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp() });
 
 let paySlips = [];
@@ -601,7 +716,8 @@ let payBanks = new Map();
 async function loadPayroll() {
   const from = $('payFrom').value; const to = $('payTo').value;
   const snap = await getDocs(query(collection(db, 'payslips'), where('periodStart', '==', from)));
-  paySlips = snap.docs.map((d) => d.data()).filter((s) => s.periodEnd === to).sort((a, b) => a.name.localeCompare(b.name));
+  paySlips = snap.docs.map((d) => d.data()).filter((s) => s.periodEnd === to)
+    .sort((a, b) => a.name.localeCompare(b.name) || (a.clientName ?? '').localeCompare(b.clientName ?? ''));
   payBanks = new Map(await Promise.all(paySlips.map(async (s) => {
     const b = await getDoc(doc(db, 'bank', s.email));
     return [s.email, b.exists() ? b.data() : null];
@@ -637,11 +753,8 @@ $('payRateForm').onsubmit = async (e) => {
   button.disabled = true;
   try {
     const b = writeBatch(db);
-    for (const slip of pending) {
-      b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
-      const va = vas.get(slip.email);
-      if (va) b.set(doc(db, 'allowed', va.email), pick({ ...va, phpRate: rate }));
-    }
+    for (const slip of pending) b.set(slipRef(slip), { ...slip, phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
+    saveJobRates(b, pending.map((slip) => [slipKey(slip), { phpRate: rate }]));
     await b.commit();
     await loadPayroll();
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -659,13 +772,13 @@ $('payFxForm').onsubmit = async (e) => {
   const client = $('payClient').value;
   const pending = paySlips.filter((s) => s.status === 'pending' && (!client || s.clientName === client));
   if (!pending.length) { alert('There are no pending payslips to update. Create payslips first, or pick another period.'); return; }
-  const usdOf = (email) => Number(vas.get(email)?.usdRate) || 0;
-  const withUsd = pending.filter((s) => usdOf(s.email) > 0);
-  const noUsd = pending.filter((s) => !(usdOf(s.email) > 0)).map((s) => s.name);
+  const usdOf = (slip) => jobByKey(slipKey(slip))?.usdRate || 0; // the rate for that payslip's client
+  const withUsd = pending.filter((s) => usdOf(s) > 0);
+  const noUsd = pending.filter((s) => !(usdOf(s) > 0)).map((s) => s.name);
   if (!withUsd.length) { alert('None of these VAs has a USD/hr rate yet. Set it under Employee demographics > Edit first.'); return; }
   const lines = withUsd.map((s) => {
-    const usd = usdOf(s.email);
-    return `${s.name}: ${formatUsd(usd)} × ${fx} = ${formatPhp(round2(usd * fx))}/hr`;
+    const usd = usdOf(s);
+    return `${s.name}${s.clientName ? ` (${s.clientName})` : ''}: ${formatUsd(usd)} × ${fx} = ${formatPhp(round2(usd * fx))}/hr`;
   });
   if (!confirm(`Set each VA's PHP rate from their USD/hr (Employee demographics) × ${fx}?\n\n${lines.join('\n')}`
     + (noUsd.length ? `\n\nNot changed (no USD/hr rate): ${noUsd.join(', ')}` : '')
@@ -674,12 +787,9 @@ $('payFxForm').onsubmit = async (e) => {
   button.disabled = true;
   try {
     const b = writeBatch(db);
-    for (const slip of withUsd) {
-      const va = vas.get(slip.email);
-      const rate = round2(usdOf(slip.email) * fx);
-      b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
-      if (va) b.set(doc(db, 'allowed', va.email), pick({ ...va, phpRate: rate }));
-    }
+    const rateOf = (slip) => round2(usdOf(slip) * fx);
+    for (const slip of withUsd) b.set(slipRef(slip), { ...slip, phpRate: rateOf(slip), amount: round2(slip.hours * rateOf(slip)), ...stamp() });
+    saveJobRates(b, withUsd.map((slip) => [slipKey(slip), { phpRate: rateOf(slip) }]));
     await b.commit();
     try { localStorage.setItem(FX_KEY, String(fx)); } catch { /* not saved: fine */ }
     await loadPayroll();
@@ -698,13 +808,13 @@ function payrollRow(slip, bank) {
   const remove = btn('Delete', { className: 'danger', hidden: !pending });
   remove.onclick = async () => {
     if (!confirm(`Delete ${slip.name}'s pending payslip for ${fmtDay(slip.periodStart)} to ${fmtDay(slip.periodEnd)}?`)) return;
-    try { await deleteDoc(doc(db, 'payslips', slipId(slip.periodStart, slip.email))); await loadPayroll(); } catch (err) { showError(err); }
+    try { await deleteDoc(slipRef(slip)); await loadPayroll(); } catch (err) { showError(err); }
   };
   // The PDF tags leave, absence and holiday days. The tab is opened first so pop-up blockers allow it.
   const withLeaves = async (make) => {
     const w = window.open('', '_blank');
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    openDocument(make({ ...info, startDate: vas.get(slip.email)?.startDate ?? '' }), w);
+    openDocument(make({ ...info, startDate: startDateOf(slip) }), w);
   };
   const pdf = btn('VA payslip', { title: "The VA's payslip at their PHP pay rate, as a PDF" });
   pdf.onclick = () => withLeaves((leaves) => payslipHtml({ ...slip, paidAt: asDate(slip.paidAt) }, bank, signatureUrl, leaves));
@@ -722,7 +832,7 @@ function payrollRow(slip, bank) {
   const loadDays = async () => {
     daysLoaded = true;
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    const { list, absent } = payslipDays(slip, { ...info, startDate: vas.get(slip.email)?.startDate ?? '' });
+    const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip) });
     const items = list.map((x) => el('li', { className: x.kind ?? '' },
       `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
       ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : [])));
@@ -742,7 +852,7 @@ function payrollRow(slip, bank) {
   const who = el('div', { className: 'pay-who' }, el('strong', { textContent: slip.name }),
     el('span', { className: 'muted', textContent: slip.clientName || 'No client' }));
   const buttons = el('div', { className: 'pay-buttons' }, paid, details, pdf, remove);
-  const payUsd = vas.get(slip.email)?.usdRate;
+  const payUsd = jobByKey(slipKey(slip))?.usdRate;
   const row = el('tr', { className: 'pay-main' }, cell(who), numCell(slip.hours.toFixed(2)),
     numCell(payUsd ? formatUsd(payUsd) : '-'), numCell(formatPhp(slip.phpRate)), numCell(formatPhp(slip.amount)), cell(status), cell(buttons));
   return [row, detailsRow];
@@ -750,7 +860,7 @@ function payrollRow(slip, bank) {
 
 async function saveSlip(slip) {
   try {
-    await setDoc(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, ...stamp() });
+    await setDoc(slipRef(slip), { ...slip, ...stamp() });
     await loadPayroll();
   } catch (err) { showError(err); }
 }
@@ -781,30 +891,37 @@ $('payCreateBtn').onclick = async () => {
     && !confirm('This pay period has not ended yet, so later shifts would be missing. Create payslips anyway? (You can use "Recount hours" later.)')) return;
   try {
     const shifts = await fetchShifts(from, to);
-    // One payslip per VA per period: skip anyone who already has a payslip covering any of these days.
+    // One payslip per VA per client per period: a VA with two clients gets one for each, at that client's PHP rate.
+    // Skip any that already have a payslip covering any of these days.
     const all = (await getDocs(collection(db, 'payslips'))).docs.map((d) => d.data());
     const period = { start: from, end: to };
-    const have = new Set(all.filter((x) => x.periodStart === from).map((x) => x.email));
-    const overlapping = new Set(all.filter((x) => x.periodStart !== from && periodsOverlap(period, { start: x.periodStart, end: x.periodEnd })).map((x) => x.email));
-    const byEmail = new Map();
-    for (const s of shifts) byEmail.set(s.email, [...(byEmail.get(s.email) ?? []), s]);
+    const have = new Set(all.filter((x) => x.periodStart === from).map(slipKey));
+    const overlapping = new Set(all.filter((x) => x.periodStart !== from && periodsOverlap(period, { start: x.periodStart, end: x.periodEnd })).map(slipKey));
+    const byJob = new Map();
+    for (const s of shifts) {
+      const key = jobOfShift(s)?.key;
+      if (key) byJob.set(key, [...(byJob.get(key) ?? []), s]);
+    }
     const openCount = shifts.filter((s) => !s.clockOut).length;
     const b = writeBatch(db);
     let made = 0;
-    for (const [email, theirs] of byEmail) {
-      const va = vas.get(email);
-      if (!va || have.has(email) || overlapping.has(email)) continue;
-      const { hours, amount, days } = payFor(theirs, va.phpRate || 0);
+    for (const [key, theirs] of byJob) {
+      const job = jobByKey(key);
+      if (!job || have.has(key) || overlapping.has(key)) continue;
+      const { hours, amount, days } = payFor(theirs, job.phpRate);
       if (hours === 0) continue;
-      b.set(doc(db, 'payslips', slipId(from, email)), {
-        email, name: va.name, clientName: va.clientName || '', position: va.position || '',
-        periodStart: from, periodEnd: to, hours, phpRate: va.phpRate || 0, amount, days, status: 'pending', ...stamp(),
+      b.set(doc(db, 'payslips', slipId(from, key)), {
+        email: job.email, ...(job.first ? {} : { key }), name: job.name, clientName: job.clientName, position: job.position,
+        periodStart: from, periodEnd: to, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
       });
       made += 1;
     }
     if (made) await b.commit();
     await loadPayroll();
-    const skipped = [...overlapping].map((e) => vas.get(e)?.name ?? e);
+    const skipped = [...overlapping].map((k) => {
+      const job = jobByKey(k);
+      return job ? `${job.name}${jobsOf(vas.get(job.email)).length > 1 ? ` (${job.clientName})` : ''}` : k;
+    });
     alert(`${made} payslip${made === 1 ? '' : 's'} created.`
       + (skipped.length ? ` Skipped ${skipped.join(', ')}: they already have a payslip covering some of these days.` : '')
       + (openCount ? ` ${openCount} shift(s) in this period are still open and were not counted; close them, then use "Recount hours".` : ''));
@@ -817,7 +934,7 @@ $('payZipBtn').onclick = async () => {
   const client = $('payClient').value;
   const slips = client ? paySlips.filter((s) => s.clientName === client) : paySlips;
   if (!slips.length) { alert('There are no payslips in this period to download. Create payslips first.'); return; }
-  const noUsd = slips.filter((s) => !clientRateOf(s.email)).map((s) => s.name);
+  const noUsd = slips.filter((s) => !clientRateOf(slipKey(s))).map((s) => s.name);
   if (noUsd.length === slips.length) { alert('None of these VAs has a USD rate yet. Set them under Client invoices > VA rates first.'); return; }
   const button = $('payZipBtn');
   const label = button.textContent;
@@ -826,9 +943,9 @@ $('payZipBtn').onclick = async () => {
     const period = `${$('payFrom').value} to ${$('payTo').value}`;
     const docs = [];
     for (const slip of slips) {
-      const usdRate = clientRateOf(slip.email);
+      const usdRate = clientRateOf(slipKey(slip));
       if (!usdRate) continue;
-      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: vas.get(slip.email)?.startDate ?? '' };
+      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: startDateOf(slip) };
       docs.push({ path: `${safeFileName(slip.clientName || 'No client')}/${safeFileName(slip.name)} - client copy ${period}.pdf`,
         html: clientPayrollHtml(slip, usdRate, signatureUrl, info) });
     }
@@ -851,7 +968,7 @@ $('payAllPaidBtn').onclick = async () => {
   try {
     const b = writeBatch(db);
     const paidAt = Timestamp.now();
-    for (const slip of pending) b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, status: 'paid', paidAt, ...stamp() });
+    for (const slip of pending) b.set(slipRef(slip), { ...slip, status: 'paid', paidAt, ...stamp() });
     await b.commit();
     await loadPayroll();
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -874,8 +991,12 @@ $('payRecountBtn').onclick = async () => {
     let changed = 0;
     for (const slip of pending) {
       if (noBreakdown.includes(slip) && !replaceTyped) continue;
-      const { hours, amount, days } = payFor(shifts.filter((x) => x.email === slip.email), slip.phpRate || 0);
-      b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, hours, amount, days, ...stamp() });
+      // Only this payslip's client's shifts (all of the VA's shifts if they have one client).
+      // If that client was since removed from the VA, its payslip keeps the shifts saved under that client's name.
+      const gone = !jobByKey(slipKey(slip));
+      const theirs = shifts.filter((x) => x.email === slip.email && (gone ? x.client === slip.clientName : jobOfShift(x)?.key === slipKey(slip)));
+      const { hours, amount, days } = payFor(theirs, slip.phpRate || 0);
+      b.set(slipRef(slip), { ...slip, hours, amount, days, ...stamp() });
       changed += 1;
     }
     if (changed) await b.commit();
@@ -1017,8 +1138,8 @@ $('invForm').onsubmit = async (e) => {
   try {
     const shifts = (await fetchShifts($('invFrom').value, $('invTo').value)).filter((s) => s.client === client);
     const lines = invoiceLines(shifts).map((l) => {
-      const va = vas.get(l.email) ?? {};
-      return { ...l, name: va.name ?? l.email, position: va.position ?? '', usdRate: clientRateOf(l.email) };
+      const job = jobForClient(vas.get(l.email), client); // this VA's details for this client
+      return { ...l, name: job?.name ?? l.email, position: job?.position ?? '', usdRate: job ? clientRateOf(job.key) : 0 };
     }).sort((a, b) => a.name.localeCompare(b.name));
     openDocument(invoiceHtml({
       clientName: client, periodStart: $('invFrom').value, periodEnd: $('invTo').value, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`), lines, signatureUrl,
@@ -1034,14 +1155,14 @@ const savedRates = new Set(); // VAs whose rate was saved here, so "Saved" survi
 // One collapsible box per client listing its VAs, each with a USD rate box and Save.
 function renderInvoiceRates() {
   const byClient = new Map();
-  for (const va of [...vas.values()].filter((v) => v.clientName && v.role !== 'admin').sort((a, b) => a.name.localeCompare(b.name))) {
-    byClient.set(va.clientName, [...(byClient.get(va.clientName) ?? []), va]);
+  for (const job of allJobs().filter((j) => j.clientName && j.role !== 'admin').sort((a, b) => a.name.localeCompare(b.name))) {
+    byClient.set(job.clientName, [...(byClient.get(job.clientName) ?? []), job]);
   }
   show('invRatesEmpty', byClient.size === 0);
   $('invRates').replaceChildren(...[...byClient].sort((a, b) => a[0].localeCompare(b[0])).map(([client, list]) => {
     const box = el('details', { className: 'client-rates', open: openClients.has(client) });
     box.ontoggle = () => { if (box.open) openClients.add(client); else openClients.delete(client); };
-    const missing = list.filter((v) => !clientRateOf(v.email)).length;
+    const missing = list.filter((j) => !clientRateOf(j.key)).length;
     box.append(
       el('summary', {}, el('strong', { textContent: client }),
         el('span', { className: 'muted', textContent: ` · ${list.length} VA${list.length === 1 ? '' : 's'}${missing ? ` · ${missing} without a rate` : ''}` })),
@@ -1053,11 +1174,12 @@ function renderInvoiceRates() {
   }));
 }
 
+// job: one VA's work for this client (see clients.js).
 function rateRow(va) {
-  const rate = clientRateOf(va.email);
+  const rate = clientRateOf(va.key);
   const edit = el('button', { type: 'button', textContent: 'Edit' });
   edit.onclick = () => openRateEditor(va);
-  const note = el('span', { className: 'muted', role: 'status', textContent: savedRates.has(va.email) ? ' Saved.' : '' });
+  const note = el('span', { className: 'muted', role: 'status', textContent: savedRates.has(va.key) ? ' Saved.' : '' });
   return el('tr', {}, cell(va.name), cell(va.position || ''), numCell(rate ? formatUsd(rate) : 'Not set'), cell(edit, note));
 }
 
@@ -1070,7 +1192,7 @@ function openRateEditor(va) {
   $('rateDialogEmail').textContent = va.email;
   $('rateClient').value = va.clientName ?? '';
   $('ratePosition').value = va.position ?? '';
-  $('rateUsd').value = clientRateOf(va.email) || '';
+  $('rateUsd').value = clientRateOf(va.key) || '';
   $('rateDialog').showModal();
 }
 
@@ -1080,18 +1202,22 @@ $('rateForm').onsubmit = async (e) => {
   e.preventDefault();
   const input = $('rateUsd');
   if (input.validity.badInput || !input.checkValidity()) { alert('Type the rate as a plain number, like 8 or 8.50, without commas or a $ sign.'); return; }
-  const va = vas.get(editingRateVa.email) ?? editingRateVa; // latest record, in case it changed while open
+  const va = jobByKey(editingRateVa.key); // latest details, in case they changed while open
+  if (!va) { $('rateDialog').close(); return; }
   const clientName = $('rateClient').value.trim();
   const position = $('ratePosition').value.trim();
   const rate = round3(Number(input.value) || 0);
+  if (!va.first && !clientName) { alert(`To take ${va.name} off ${va.clientName}, click Remove on that row in Employee demographics.`); return; }
+  const clash = jobsOf(vas.get(va.email)).find((j) => j.key !== va.key && clientName && j.clientName.toLowerCase() === clientName.toLowerCase());
+  if (clash) { alert(`${va.name} already has ${clash.clientName} as another client. Pick a different client.`); return; }
   if (!clientName && !confirm(`Remove ${va.name} from their client? They will no longer appear on that client's invoices.`)) return;
   const save = e.target.querySelector('button.primary');
   save.disabled = true;
   try {
-    if (rate !== clientRateOf(va.email)) {
+    if (rate !== clientRateOf(va.key)) {
       try {
         // Saved only for Client invoices; the VA's rate in Employee demographics is not changed.
-        await setDoc(CLIENT_RATES_DOC(), { rates: { [va.email]: rate } }, { merge: true });
+        await setDoc(CLIENT_RATES_DOC(), { rates: { [va.key]: rate } }, { merge: true });
       } catch (err) {
         if (err.code === 'permission-denied') {
           alert('Not saved: the database rules do not let admins save settings/clientRates yet. Send your developer the "match /settings" part of the Firestore rules.');
@@ -1100,10 +1226,10 @@ $('rateForm').onsubmit = async (e) => {
         throw err;
       }
     }
-    if (clientName !== (va.clientName ?? '') || position !== (va.position ?? '')) {
-      await setDoc(doc(db, 'allowed', va.email), pick({ ...va, clientName, position }));
+    if (clientName !== va.clientName || position !== va.position) {
+      await setDoc(doc(db, 'allowed', va.email), pick(withJobChanges(vas.get(va.email), va.key, { clientName, position })));
     }
-    savedRates.add(va.email);
+    savedRates.add(va.key);
     if (clientName) openClients.add(clientName);
     $('rateDialog').close();
     renderInvoiceRates();
