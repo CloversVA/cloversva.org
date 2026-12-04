@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=33">
-  <script type="module" src="app.js?v=61"></script>
+  <script type="module" src="app.js?v=62"></script>
 </head>
 <body>
   <header class="topbar">
@@ -519,6 +519,12 @@
             <img id="sigPreview" class="sig-preview" alt="Current signature" hidden>
             <p id="sigNone" class="muted">No signature uploaded yet.</p>
             <div class="row"><label>Upload a new signature (PNG or JPG) <input id="sigFile" type="file" accept="image/png,image/jpeg"></label><span id="sigNote" class="muted" role="status"></span></div>
+          </div>
+          <div class="card">
+            <h2>Backup</h2>
+            <p class="muted">Downloads everything in the Time Tracker database that admins can read (VAs, shifts and edit history, payslips, leave, overtime, COE requests, announcements, files, company settings) as one file on this computer. Nothing in the database changes. The file holds VA personal and bank details: keep it somewhere private and never upload it to GitHub.</p>
+            <div class="row"><button id="backupBtn" class="primary" type="button">Download a full backup</button><span id="backupNote" class="muted" role="status"></span></div>
+            <ul id="backupResult" class="muted" hidden></ul>
           </div>
         </section>
       </div>
