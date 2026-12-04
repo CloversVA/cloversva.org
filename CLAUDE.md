@@ -24,6 +24,9 @@ SDK from gstatic (Firebase Auth + Firestore, project `va-time-tracker-fabd7`).
   timesheets, editing/deleting shifts (with an edit history), payroll, company details.
 - `requests.js` — leave and overtime requests. `board.js` — announcements, holidays, birthdays.
 - `files.js` — shared files. `docs.js` — printable payslip, invoice, COE, timesheet.
+- `clients.js` — a VA can have more than one client under the same email: `allowed/{email}` holds the
+  first client and `extraClients` the others. Each VA+client pair (a "job") gets its own payslip, rates and
+  invoice line; shifts are matched to a client by the `client` saved at clock-in.
 - `report.js` — time/period math. Business time zone is `America/New_York`;
   pay periods are bi-weekly from an anchor date (default `2026-10-11`).
 - `ui.js` — DOM helpers. `firebase.js` / `firebase-config.js` — Firebase setup.

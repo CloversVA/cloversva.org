@@ -5,18 +5,19 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=49';
-import { setMyBirthday, startBoard } from './board.js?v=28';
-import { startVaFiles } from './files.js?v=13';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=25';
-import { coeHtml, payslipHtml } from './docs.js?v=23';
+import { startAdmin } from './admin.js?v=50';
+import { jobForClient, jobsOf } from './clients.js?v=1';
+import { setMyBirthday, startBoard } from './board.js?v=29';
+import { startVaFiles } from './files.js?v=14';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=26';
+import { coeHtml, payslipHtml } from './docs.js?v=24';
 import { auth, db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, periodRange, zonedToDate,
-} from './report.js?v=14';
+} from './report.js?v=15';
 import {
   $, TIME_ZONES, asDate, cell, displayTz, el, fmt, fmtDay, numCell, openDocument, setDisplayTz, show, showError,
-} from './ui.js?v=13';
+} from './ui.js?v=14';
 
 const MY_SHIFTS_SHOWN = 14;
 let mineDocs = [];
@@ -183,37 +184,64 @@ onAuthStateChanged(auth, async (user) => {
 
 let openShift = null; // { entryId, since: Date } while on the clock
 
+// A VA can have more than one client under the same email (see clients.js); each has its own position and rates.
+const myJobs = () => jobsOf(me);
+// One value per client, labelled with the client when there is more than one.
+function perClient(show, none) {
+  const jobs = myJobs();
+  if (jobs.length === 1) return show(jobs[0]) || none;
+  return jobs.map((j) => `${j.clientName}: ${show(j) || none}`).join(' · ');
+}
+
 function renderMe() {
   $('whoName').textContent = me.name;
-  $('whoClient').textContent = me.clientName || '';
-  $('pClient').textContent = me.clientName || 'Not assigned yet';
-  $('pPosition').textContent = me.position || 'Not set';
-  $('pRate').textContent = me.phpRate ? `${formatPhp(me.phpRate)} per hour` : 'Not set';
-  $('pUsdRate').textContent = me.usdRate ? `${formatUsd(me.usdRate)} per hour` : 'Not set';
-  $('pStart').textContent = me.startDate ? fmtDay(me.startDate) : 'Not set';
-  $('myRate').textContent = me.phpRate ? `${formatPhp(me.phpRate)} per hour` : 'Not set yet';
-  $('myUsdRate').textContent = me.usdRate ? `${formatUsd(me.usdRate)} per hour` : 'Not set yet';
+  $('whoClient').textContent = myJobs().map((j) => j.clientName).filter(Boolean).join(', ');
+  $('pClient').textContent = myJobs().map((j) => j.clientName).filter(Boolean).join(', ') || 'Not assigned yet';
+  $('pPosition').textContent = perClient((j) => j.position, 'Not set');
+  $('pRate').textContent = perClient((j) => (j.phpRate ? `${formatPhp(j.phpRate)} per hour` : ''), 'Not set');
+  $('pUsdRate').textContent = perClient((j) => (j.usdRate ? `${formatUsd(j.usdRate)} per hour` : ''), 'Not set');
+  $('pStart').textContent = perClient((j) => (j.startDate ? fmtDay(j.startDate) : ''), 'Not set');
+  $('myRate').textContent = perClient((j) => (j.phpRate ? `${formatPhp(j.phpRate)} per hour` : ''), 'Not set yet');
+  $('myUsdRate').textContent = perClient((j) => (j.usdRate ? `${formatUsd(j.usdRate)} per hour` : ''), 'Not set yet');
+  fillClockClients();
   renderCurrentPeriod();
   renderPayslips();
 }
+
+// Clock-in client choice, shown only to a VA with more than one client. The last one picked is remembered on this device.
+const CLOCK_CLIENT_KEY = 'cloversva.clockClient';
+function fillClockClients() {
+  const jobs = myJobs();
+  const many = jobs.length > 1;
+  show('clockClientBox', many && !openShift);
+  if (!many) return;
+  let saved = $('clockClient').value;
+  if (!saved) try { saved = localStorage.getItem(CLOCK_CLIENT_KEY) ?? ''; } catch { /* private window */ }
+  $('clockClient').replaceChildren(...jobs.map((j) => el('option', { value: j.clientName, textContent: j.clientName || 'No client' })));
+  if (jobs.some((j) => j.clientName === saved)) $('clockClient').value = saved;
+}
+$('clockClient').onchange = () => { try { localStorage.setItem(CLOCK_CLIENT_KEY, $('clockClient').value); } catch { /* not saved: fine */ } };
+const clockInClient = () => (myJobs().length > 1 ? $('clockClient').value : me.clientName ?? '');
 
 // Payslip rows. Payslips don't store a USD rate, so the VA's current USD rate is shown.
 let mySlips = null;
 function renderPayslips() {
   if (!mySlips) return;
   show('myPayslipsEmpty', mySlips.length === 0);
-  const usd = me.usdRate ? formatUsd(me.usdRate) : '-';
   $('myPayslipRows').replaceChildren(...mySlips.map((s) => {
+    const job = myJobs().find((j) => (s.key ?? me.email) === j.key) ?? myJobs()[0]; // the client this payslip is for
+    const usd = job.usdRate ? formatUsd(job.usdRate) : '-';
     const btn = el('button', { textContent: 'Payslip PDF' });
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
       const info = await payslipDayInfo(me.email, s.periodStart, s.periodEnd);
-      openDocument(payslipHtml({ ...s, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: me.startDate ?? '' }), w);
+      openDocument(payslipHtml({ ...s, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: job.startDate }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })
       : el('span', { className: 'pill pending', textContent: 'Pending' });
-    return el('tr', {}, cell(`${fmtDay(s.periodStart)} to ${fmtDay(s.periodEnd)}`), numCell(s.hours.toFixed(2)),
+    const period = `${fmtDay(s.periodStart)} to ${fmtDay(s.periodEnd)}${myJobs().length > 1 && s.clientName ? ` (${s.clientName})` : ''}`;
+    return el('tr', {}, cell(period), numCell(s.hours.toFixed(2)),
       numCell(formatPhp(s.phpRate)), numCell(usd), numCell(formatPhp(s.amount)), cell(status), cell(btn));
   }));
 }
@@ -229,9 +257,14 @@ function renderCurrentPeriod() {
   $('curPeriod').textContent = `${fmtDay(from)} to ${fmtDay(to)}`;
   // Approved overtime lets a shift count past 8 hours, same as in payroll.
   const withOt = periodShifts.map((x) => ({ ...x, otHours: myOvertime.get(x.id)?.status === 'approved' ? myOvertime.get(x.id).extraHours : 0 }));
-  const { hours, amount } = payFor(withOt, me.phpRate || 0);
+  // Each client's shifts are paid at that client's rate.
+  let hours = 0; let amount = 0;
+  for (const job of myJobs()) {
+    const pay = payFor(withOt.filter((x) => jobForClient(me, x.client).key === job.key), job.phpRate);
+    hours += pay.hours; amount += pay.amount;
+  }
   $('curHours').textContent = `${hmFromHours(hours)} (${hours.toFixed(2)} h)`;
-  $('curPay').textContent = me.phpRate ? formatPhp(amount) : 'Shown once your rate is set';
+  $('curPay').textContent = myJobs().some((j) => j.phpRate) ? formatPhp(amount) : 'Shown once your rate is set';
 }
 
 async function watchCurrentPeriod() {
@@ -244,7 +277,7 @@ async function watchCurrentPeriod() {
     where('clockIn', '>=', Timestamp.fromDate(zonedToDate(dayKey(first), '00:00', BUSINESS_TZ))),
     where('clockIn', '<', Timestamp.fromDate(zonedToDate(dayKey(dayAfter), '00:00', BUSINESS_TZ))), orderBy('clockIn', 'desc')), (snap) => {
     periodShifts = snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))
-      .map((x) => ({ id: x.id, clockIn: x.clockIn.toDate(), clockOut: asDate(x.clockOut) }));
+      .map((x) => ({ id: x.id, clockIn: x.clockIn.toDate(), clockOut: asDate(x.clockOut), client: x.client ?? '' }));
     renderCurrentPeriod();
   }, showError);
   track(() => periodUnsub?.());
@@ -268,6 +301,16 @@ function startVa() {
     const data = snap.data({ serverTimestamps: 'estimate' });
     openShift = data ? { entryId: data.entryId, since: data.clockIn.toDate() } : null;
     $('clockState').textContent = openShift ? `On the clock since ${fmt(openShift.since)}` : 'You are clocked out.';
+    fillClockClients();
+    // With more than one client, say which one this shift is for.
+    if (openShift && myJobs().length > 1) {
+      const shown = openShift;
+      getDoc(doc(db, 'entries', shown.entryId)).then((entry) => {
+        if (openShift === shown && entry.exists() && entry.data().client) {
+          $('clockState').textContent = `On the clock for ${entry.data().client} since ${fmt(shown.since)}`;
+        }
+      }).catch(() => { /* the client just isn't shown */ });
+    }
     $('clockLabel').textContent = openShift ? 'Clock out' : 'Clock in';
     $('clockBtn').classList.toggle('on', !!openShift);
     const timer = $('clockTimer');
@@ -336,7 +379,7 @@ $('clockBtn').onclick = async () => {
       b.delete(statusRef);
     } else {
       const entryRef = doc(collection(db, 'entries'));
-      b.set(entryRef, { email: me.email, name: me.name, clockIn: serverTimestamp(), clockOut: null, client: me.clientName ?? '' });
+      b.set(entryRef, { email: me.email, name: me.name, clockIn: serverTimestamp(), clockOut: null, client: clockInClient() });
       b.set(statusRef, { entryId: entryRef.id, clockIn: serverTimestamp(), name: me.name });
     }
     await b.commit();

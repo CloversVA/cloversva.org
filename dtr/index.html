@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=33">
-  <script type="module" src="app.js?v=60"></script>
+  <script type="module" src="app.js?v=61"></script>
 </head>
 <body>
   <header class="topbar">
@@ -92,6 +92,7 @@
         <section data-panel="clock">
           <div class="card center">
             <p id="clockState"></p>
+            <label id="clockClientBox" hidden>Client for this shift <select id="clockClient"></select></label>
             <p id="clockTimer" class="timer" aria-live="off"></p>
             <button id="clockBtn" class="clover-btn">
               <img src="../images/clover-icon.png" alt=""><span id="clockLabel">Clock in</span>
@@ -337,6 +338,7 @@
             <p class="muted">Click a column name to sort; click again to reverse.</p>
             <div class="scroll"><table><thead><tr>
               <th aria-sort="none"><button type="button" class="sort" data-sort="name">VA</button></th>
+              <th>Client</th>
               <th aria-sort="ascending"><button type="button" class="sort" data-sort="clockIn">Clock in</button></th>
               <th aria-sort="none"><button type="button" class="sort" data-sort="clockOut">Clock out</button></th>
               <th aria-sort="none"><button type="button" class="sort" data-sort="length">Worked (H:MM)</button></th>
@@ -574,6 +576,23 @@
       <div class="row">
         <button class="primary" value="save">Save</button>
         <button type="button" id="vaCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="jobDialog">
+    <form id="jobForm" method="dialog">
+      <h2><span id="jobDialogTitle">Add a client for</span> <span id="jobDialogName"></span></h2>
+      <p class="muted">Same person, same email and sign-in, another client. When they clock in they pick which client the shift is for.
+        Each client gets its own payslip, at the rates set here. Personal and bank details are shared and stay on their first row.</p>
+      <label>Client / clinic / company <input id="jobClient" required maxlength="100" list="clientList"></label>
+      <label>Position <input id="jobPosition" maxlength="100"></label>
+      <label>Hourly rate, PHP (paid to the VA) <input id="jobPhp" type="number" min="0" max="100000" step="0.01"></label>
+      <label>Hourly rate, USD <input id="jobUsd" type="number" min="0" max="1000" step="0.001"></label>
+      <label>Start date with this client <input id="jobStart" type="date"></label>
+      <div class="row">
+        <button class="primary" value="save">Save</button>
+        <button type="button" id="jobCancel">Cancel</button>
       </div>
     </form>
   </dialog>
