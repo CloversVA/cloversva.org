@@ -42,7 +42,7 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'status'), (snap) => {
     nowList = snap.docs.map((d) => {
       const data = d.data({ serverTimestamps: 'estimate' });
-      return { name: lastFirst(vas.get(d.id)?.name ?? data.name), since: data.clockIn.toDate() };
+      return { email: d.id, savedName: data.name, since: data.clockIn.toDate() };
     });
     renderNow();
   }, showError));
@@ -52,6 +52,7 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'allowed'), (snap) => {
     vas = new Map(snap.docs.map((d) => [d.id, { email: d.id, ...d.data() }]));
     renderVas();
+    renderNow(); // names and clients on "On the clock" come from these records
     setFileAudience([...vas.values()]);
     const clients = [...new Set([...vas.values()].map((v) => v.clientName).filter(Boolean))].sort();
     $('clientList').replaceChildren(...clients.map((c) => el('option', { value: c })));
@@ -384,17 +385,31 @@ function lastFirst(name = '') {
 let nowList = [];
 let nowSort = { key: 'name', dir: 1 };
 
+// Every client a VA works for: their own record's client, plus the client on any other active record with the same
+// name (a VA with more than one client has one record per client, e.g. made with Duplicate in Employee demographics).
+const sameName = (a = '', b = '') => a.trim().toLowerCase() === b.trim().toLowerCase();
+function clientsOf(email) {
+  const va = vas.get(email);
+  if (!va) return [];
+  const others = [...vas.values()].filter((v) => v.email !== email && v.active && sameName(v.name, va.name));
+  return [...new Set([va.clientName, ...others.map((v) => v.clientName)].filter(Boolean))];
+}
+
 function renderNow() {
+  const list = nowList.map((r) => ({
+    ...r, name: lastFirst(vas.get(r.email)?.name ?? r.savedName), client: clientsOf(r.email).join(', '),
+  }));
   const by = {
     name: (a, b) => a.name.localeCompare(b.name),
+    client: (a, b) => a.client.localeCompare(b.client) || a.name.localeCompare(b.name),
     since: (a, b) => a.since - b.since,
     length: (a, b) => b.since - a.since, // clocked in earlier = longer so far
   }[nowSort.key];
-  const rows = [...nowList].sort((a, b) => by(a, b) * nowSort.dir);
+  const rows = list.sort((a, b) => by(a, b) * nowSort.dir);
   $('nowRows').replaceChildren(...rows.map((r) => {
     const timer = el('span', { textContent: formatDuration(Date.now() - r.since) });
     timer.dataset.since = r.since.getTime();
-    return el('tr', {}, cell(r.name), cell(fmt(r.since)), cell(timer));
+    return el('tr', {}, cell(r.name), cell(r.client), cell(fmt(r.since)), cell(timer));
   }));
   show('nowEmpty', rows.length === 0);
   document.querySelectorAll('#nowHead button.sort').forEach((b) => {
@@ -460,7 +475,7 @@ function renderTimesheet() {
       cell(s.clockOut ? formatHM(paidMs(s)) : '', s.otHours ? el('span', { className: 'muted', textContent: ` incl. ${s.otHours} h OT` }) : null),
       cell(edit, ' ', del, s.edited ? el('span', { className: 'muted', textContent: ' edited' }) : null));
   }));
-  for (const b of document.querySelectorAll('button.sort')) {
+  for (const b of document.querySelectorAll('[data-panel="timesheets"] button.sort')) {
     b.closest('th').setAttribute('aria-sort', b.dataset.sort !== tsSort.key ? 'none' : tsSort.dir === 1 ? 'ascending' : 'descending');
   }
   show('tsEmpty', tsShifts.length > 0 && shown.length === 0);
@@ -474,7 +489,7 @@ function renderTimesheet() {
   $('csvBtn').disabled = $('tsPrintBtn').disabled = $('xlsxBtn').disabled = shown.length === 0;
 }
 
-for (const b of document.querySelectorAll('button.sort')) {
+for (const b of document.querySelectorAll('[data-panel="timesheets"] button.sort')) {
   b.onclick = () => {
     tsSort = { key: b.dataset.sort, dir: tsSort.key === b.dataset.sort ? -tsSort.dir : 1 };
     renderTimesheet();
