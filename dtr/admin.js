@@ -58,6 +58,7 @@ export function startAdmin(signedIn, track) {
     const current = $('invClient').value;
     $('invClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(current)) $('invClient').value = current;
+    fillTsClients();
     const payClient = $('payClient').value;
     $('payClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }), ...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(payClient)) $('payClient').value = payClient;
@@ -413,8 +414,20 @@ document.querySelectorAll('#nowHead button.sort').forEach((b) => {
 let tsShifts = [];
 let tsSort = { key: 'clockIn', dir: 1 };
 
+// Client dropdown: every client in Employee demographics, plus any client on the shifts loaded (e.g. a VA who has since moved).
+function fillTsClients() {
+  const current = $('tsClient').value;
+  const clients = [...new Set([...[...vas.values()].map((v) => v.clientName), ...tsShifts.map((s) => s.client)].filter(Boolean))].sort();
+  $('tsClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }),
+    ...clients.map((c) => el('option', { value: c, textContent: c })));
+  if (clients.includes(current)) $('tsClient').value = current;
+}
+
+// A shift belongs to the client the VA worked for when they clocked in.
+const matchesClient = (s) => !$('tsClient').value || s.client === $('tsClient').value;
+
 // The filtered, sorted shifts currently on screen; the CSV and PDF use exactly these.
-const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
+const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesClient(s) && matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
 const totalsOf = (shifts) => summarize(shifts).map((r) => ({ ...r, clientName: vas.get(r.email)?.clientName || '' }));
 
 let tsLeave = [];
@@ -426,6 +439,7 @@ async function runTimesheet() {
     getDocs(query(collection(db, 'leaveRequests'), where('status', '==', 'approved'))),
   ]);
   tsShifts = shifts;
+  fillTsClients();
   tsLeave = leave.docs.map((d) => d.data())
     .filter((r) => periodsOverlap({ start: from, end: to }, { start: r.startDay, end: r.endDay }))
     .sort((a, b) => a.startDay.localeCompare(b.startDay));
@@ -450,7 +464,9 @@ function renderTimesheet() {
     b.closest('th').setAttribute('aria-sort', b.dataset.sort !== tsSort.key ? 'none' : tsSort.dir === 1 ? 'ascending' : 'descending');
   }
   show('tsEmpty', tsShifts.length > 0 && shown.length === 0);
-  const leave = tsLeave.filter((r) => matchesName(r, $('tsFilter').value));
+  const client = $('tsClient').value;
+  const leave = tsLeave.filter((r) => matchesName(r, $('tsFilter').value)
+    && (!client || (r.clientName || vas.get(r.email)?.clientName) === client));
   show('tsLeaveEmpty', leave.length === 0);
   $('tsLeaveRows').replaceChildren(...leave.map((r) => el('tr', {}, cell(r.name),
     cell(r.startDay === r.endDay ? fmtDay(r.startDay) : `${fmtDay(r.startDay)} to ${fmtDay(r.endDay)}`),
@@ -465,6 +481,7 @@ for (const b of document.querySelectorAll('button.sort')) {
   };
 }
 $('tsFilter').oninput = () => renderTimesheet();
+$('tsClient').onchange = () => renderTimesheet();
 
 async function deleteShift(shift) {
   const when = `${shift.name}, ${fmt(shift.clockIn)}`;
@@ -486,7 +503,7 @@ $('tsForm').onsubmit = (e) => { e.preventDefault(); runTimesheet().catch(showErr
 
 // Downloads cover exactly the filtered, sorted rows on screen (e.g. one VA when filtered by name).
 const exportName = (ext) => {
-  const who = $('tsFilter').value.trim().replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  const who = [$('tsClient').value, $('tsFilter').value.trim()].filter(Boolean).join(' ').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
   return `cloversva-hours_${$('tsFrom').value}_to_${$('tsTo').value}${who ? `_${who}` : ''}.${ext}`;
 };
 
