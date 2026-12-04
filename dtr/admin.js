@@ -6,6 +6,7 @@ import { emailOfKey, jobForClient, jobsOf, newJobId, withJobChanges } from './cl
 import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=24';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
+import { downloadBackup } from './backup.js?v=1';
 import { db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, invoiceLines, matchesName,
@@ -1031,6 +1032,29 @@ $('payCycleForm').onsubmit = async (e) => {
     fillPayPeriods();
     $('payCycleNote').textContent = 'Saved. Pay periods now start from this date.';
   } catch (err) { showError(err); }
+};
+
+// ---------- Backup ----------
+
+$('backupBtn').onclick = async () => {
+  const btn = $('backupBtn');
+  btn.disabled = true;
+  show('backupResult', false);
+  try {
+    const { counts, failed } = await downloadBackup(me.email, (text) => { $('backupNote').textContent = text; });
+    const blocked = Object.keys(failed).filter((k) => !counts[k]);
+    $('backupNote').textContent = blocked.length
+      ? 'Downloaded, but some parts could not be read (listed below).'
+      : 'Downloaded. Check your Downloads folder.';
+    $('backupResult').replaceChildren(
+      ...Object.entries(counts).map(([k, n]) => el('li', {}, `${k}: ${n} record${n === 1 ? '' : 's'}`)),
+      ...blocked.map((k) => el('li', { className: 'error' }, `${k}: not backed up (the database rules block admins from reading it)`)),
+    );
+    show('backupResult', true);
+  } catch (err) {
+    $('backupNote').textContent = '';
+    showError(err);
+  } finally { btn.disabled = false; }
 };
 
 // ---------- Signature ----------
