@@ -169,14 +169,12 @@ function renderVas() {
     const self = va.email === me.email;
     const edit = el('button', { textContent: 'Edit', disabled: self, title: self ? 'Another admin has to edit your own record' : '' });
     edit.onclick = () => openVaEditor(va);
-    const dup = el('button', { textContent: 'Duplicate', title: 'Make a new employee record with these details' });
-    dup.onclick = () => openVaDuplicate(va);
     const toggle = el('button', { textContent: va.active ? 'Deactivate' : 'Reactivate', disabled: self });
     toggle.onclick = () => setDoc(doc(db, 'allowed', va.email), pick({ ...va, active: !va.active })).catch(showError);
     const who = el('div', {}, el('div', { textContent: va.name }), el('div', { className: 'muted', textContent: va.email }));
     return el('tr', {}, cell(who), cell(va.clientName || ''), cell(va.position || ''),
       numCell(va.usdRate ? formatUsd(va.usdRate) : ''),
-      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated'), cell(edit, ' ', dup, ' ', toggle));
+      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated'), cell(edit, ' ', toggle));
   }));
 }
 
@@ -192,10 +190,10 @@ $('addForm').onsubmit = async (e) => {
 let editingVa = null;
 let editingProfile = null;
 let editingBank; // the VA's bank record while the editor is open
-let duplicating = false; // true when the dialog makes a new record copied from editingVa
 
-// Shared by Edit and Duplicate: fills the dialog's work fields from a record.
-function fillVaForm(va) {
+function openVaEditor(va) {
+  editingVa = va;
+  $('vaDialogEmail').textContent = va.email;
   $('vaName').value = va.name;
   $('vaClient').value = va.clientName ?? '';
   $('vaPosition').value = va.position ?? '';
@@ -204,33 +202,6 @@ function fillVaForm(va) {
   $('vaStart').value = va.startDate ?? '';
   $('vaRole').value = va.role;
   $('vaAuthApp').checked = va.authApp === true;
-}
-
-function setVaDialogMode(dup) {
-  duplicating = dup;
-  $('vaDialogTitle').textContent = dup ? 'Duplicate' : 'Edit';
-  show('vaDupNote', dup);
-  show('vaEmailLabel', dup);
-  $('vaEmail').required = dup;
-  show('vaPersonalBox', !dup);
-}
-
-// Duplicate: same details as the chosen employee, saved under a new email. Personal info and bank details stay with the original.
-function openVaDuplicate(va) {
-  editingVa = va;
-  setVaDialogMode(true);
-  $('vaDialogEmail').textContent = `(copy of ${va.email})`;
-  fillVaForm(va);
-  $('vaEmail').value = '';
-  $('vaDialog').showModal();
-  $('vaEmail').focus();
-}
-
-function openVaEditor(va) {
-  editingVa = va;
-  setVaDialogMode(false);
-  $('vaDialogEmail').textContent = va.email;
-  fillVaForm(va);
   $('vaProfile').replaceChildren(el('dd', { className: 'muted', textContent: 'Loading...' }));
   editingProfile = null;
   show('vaFullNameLabel', false);
@@ -271,7 +242,6 @@ $('vaForm').onsubmit = async (e) => {
   }
   if (!(Number($('vaPhp').value) > 0) && $('vaRole').value === 'va'
     && !confirm(`${$('vaName').value} has no PHP hourly rate, so their payslips will show ₱0.00. Save anyway?`)) return;
-  if (duplicating) { await saveVaDuplicate(); return; }
   const bank = {
     bankName: $('vaBankName').value.trim(),
     accountName: $('vaBankAccountName').value.trim(),
@@ -315,29 +285,6 @@ $('vaForm').onsubmit = async (e) => {
     $('vaDialog').close();
   } catch (err) { showError(err); }
 };
-
-async function saveVaDuplicate() {
-  const email = $('vaEmail').value.trim().toLowerCase();
-  if (!email) { alert('Type an email for the new employee.'); return; }
-  if (vas.has(email)) { alert(`${email} is already in Employee demographics. Use a different email, or click Edit on that person instead.`); return; }
-  const record = {
-    name: $('vaName').value.trim(),
-    role: $('vaRole').value,
-    active: true,
-    clientName: $('vaClient').value.trim(),
-    position: $('vaPosition').value.trim(),
-    phpRate: round2(Number($('vaPhp').value) || 0),
-    usdRate: round3(Number($('vaUsd').value) || 0),
-    startDate: $('vaStart').value,
-    authApp: $('vaAuthApp').checked,
-  };
-  try {
-    // Re-check the database in case the list on screen is behind.
-    if ((await getDoc(doc(db, 'allowed', email))).exists()) { alert(`${email} already has a record.`); return; }
-    await setDoc(doc(db, 'allowed', email), record);
-    $('vaDialog').close();
-  } catch (err) { showError(err); }
-}
 
 // Excel list of every VA's bank details, for sending pay. Admins can read the "bank" collection (Payroll uses it too).
 $('bankXlsxBtn').onclick = async () => {
@@ -386,7 +333,7 @@ let nowList = [];
 let nowSort = { key: 'name', dir: 1 };
 
 // Every client a VA works for: their own record's client, plus the client on any other active record with the same
-// name (a VA with more than one client has one record per client, e.g. made with Duplicate in Employee demographics).
+// name (a VA with more than one client has one record per client).
 const sameName = (a = '', b = '') => a.trim().toLowerCase() === b.trim().toLowerCase();
 function clientsOf(email) {
   const va = vas.get(email);
