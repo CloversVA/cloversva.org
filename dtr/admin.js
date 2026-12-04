@@ -42,7 +42,7 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'status'), (snap) => {
     nowList = snap.docs.map((d) => {
       const data = d.data({ serverTimestamps: 'estimate' });
-      return { name: lastFirst(vas.get(d.id)?.name ?? data.name), since: data.clockIn.toDate() };
+      return { email: d.id, savedName: data.name, since: data.clockIn.toDate() };
     });
     renderNow();
   }, showError));
@@ -52,12 +52,14 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'allowed'), (snap) => {
     vas = new Map(snap.docs.map((d) => [d.id, { email: d.id, ...d.data() }]));
     renderVas();
+    renderNow(); // names and clients on "On the clock" come from these records
     setFileAudience([...vas.values()]);
     const clients = [...new Set([...vas.values()].map((v) => v.clientName).filter(Boolean))].sort();
     $('clientList').replaceChildren(...clients.map((c) => el('option', { value: c })));
     const current = $('invClient').value;
     $('invClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(current)) $('invClient').value = current;
+    fillTsClients();
     const payClient = $('payClient').value;
     $('payClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }), ...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(payClient)) $('payClient').value = payClient;
@@ -167,12 +169,14 @@ function renderVas() {
     const self = va.email === me.email;
     const edit = el('button', { textContent: 'Edit', disabled: self, title: self ? 'Another admin has to edit your own record' : '' });
     edit.onclick = () => openVaEditor(va);
+    const dup = el('button', { textContent: 'Duplicate', title: 'Make a new employee record with these details' });
+    dup.onclick = () => openVaDuplicate(va);
     const toggle = el('button', { textContent: va.active ? 'Deactivate' : 'Reactivate', disabled: self });
     toggle.onclick = () => setDoc(doc(db, 'allowed', va.email), pick({ ...va, active: !va.active })).catch(showError);
     const who = el('div', {}, el('div', { textContent: va.name }), el('div', { className: 'muted', textContent: va.email }));
     return el('tr', {}, cell(who), cell(va.clientName || ''), cell(va.position || ''),
       numCell(va.usdRate ? formatUsd(va.usdRate) : ''),
-      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated'), cell(edit, ' ', toggle));
+      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated'), cell(edit, ' ', dup, ' ', toggle));
   }));
 }
 
@@ -188,10 +192,10 @@ $('addForm').onsubmit = async (e) => {
 let editingVa = null;
 let editingProfile = null;
 let editingBank; // the VA's bank record while the editor is open
+let duplicating = false; // true when the dialog makes a new record copied from editingVa
 
-function openVaEditor(va) {
-  editingVa = va;
-  $('vaDialogEmail').textContent = va.email;
+// Shared by Edit and Duplicate: fills the dialog's work fields from a record.
+function fillVaForm(va) {
   $('vaName').value = va.name;
   $('vaClient').value = va.clientName ?? '';
   $('vaPosition').value = va.position ?? '';
@@ -200,6 +204,33 @@ function openVaEditor(va) {
   $('vaStart').value = va.startDate ?? '';
   $('vaRole').value = va.role;
   $('vaAuthApp').checked = va.authApp === true;
+}
+
+function setVaDialogMode(dup) {
+  duplicating = dup;
+  $('vaDialogTitle').textContent = dup ? 'Duplicate' : 'Edit';
+  show('vaDupNote', dup);
+  show('vaEmailLabel', dup);
+  $('vaEmail').required = dup;
+  show('vaPersonalBox', !dup);
+}
+
+// Duplicate: same details as the chosen employee, saved under a new email. Personal info and bank details stay with the original.
+function openVaDuplicate(va) {
+  editingVa = va;
+  setVaDialogMode(true);
+  $('vaDialogEmail').textContent = `(copy of ${va.email})`;
+  fillVaForm(va);
+  $('vaEmail').value = '';
+  $('vaDialog').showModal();
+  $('vaEmail').focus();
+}
+
+function openVaEditor(va) {
+  editingVa = va;
+  setVaDialogMode(false);
+  $('vaDialogEmail').textContent = va.email;
+  fillVaForm(va);
   $('vaProfile').replaceChildren(el('dd', { className: 'muted', textContent: 'Loading...' }));
   editingProfile = null;
   show('vaFullNameLabel', false);
@@ -240,6 +271,7 @@ $('vaForm').onsubmit = async (e) => {
   }
   if (!(Number($('vaPhp').value) > 0) && $('vaRole').value === 'va'
     && !confirm(`${$('vaName').value} has no PHP hourly rate, so their payslips will show ₱0.00. Save anyway?`)) return;
+  if (duplicating) { await saveVaDuplicate(); return; }
   const bank = {
     bankName: $('vaBankName').value.trim(),
     accountName: $('vaBankAccountName').value.trim(),
@@ -283,6 +315,29 @@ $('vaForm').onsubmit = async (e) => {
     $('vaDialog').close();
   } catch (err) { showError(err); }
 };
+
+async function saveVaDuplicate() {
+  const email = $('vaEmail').value.trim().toLowerCase();
+  if (!email) { alert('Type an email for the new employee.'); return; }
+  if (vas.has(email)) { alert(`${email} is already in Employee demographics. Use a different email, or click Edit on that person instead.`); return; }
+  const record = {
+    name: $('vaName').value.trim(),
+    role: $('vaRole').value,
+    active: true,
+    clientName: $('vaClient').value.trim(),
+    position: $('vaPosition').value.trim(),
+    phpRate: round2(Number($('vaPhp').value) || 0),
+    usdRate: round3(Number($('vaUsd').value) || 0),
+    startDate: $('vaStart').value,
+    authApp: $('vaAuthApp').checked,
+  };
+  try {
+    // Re-check the database in case the list on screen is behind.
+    if ((await getDoc(doc(db, 'allowed', email))).exists()) { alert(`${email} already has a record.`); return; }
+    await setDoc(doc(db, 'allowed', email), record);
+    $('vaDialog').close();
+  } catch (err) { showError(err); }
+}
 
 // Excel list of every VA's bank details, for sending pay. Admins can read the "bank" collection (Payroll uses it too).
 $('bankXlsxBtn').onclick = async () => {
@@ -330,17 +385,31 @@ function lastFirst(name = '') {
 let nowList = [];
 let nowSort = { key: 'name', dir: 1 };
 
+// Every client a VA works for: their own record's client, plus the client on any other active record with the same
+// name (a VA with more than one client has one record per client, e.g. made with Duplicate in Employee demographics).
+const sameName = (a = '', b = '') => a.trim().toLowerCase() === b.trim().toLowerCase();
+function clientsOf(email) {
+  const va = vas.get(email);
+  if (!va) return [];
+  const others = [...vas.values()].filter((v) => v.email !== email && v.active && sameName(v.name, va.name));
+  return [...new Set([va.clientName, ...others.map((v) => v.clientName)].filter(Boolean))];
+}
+
 function renderNow() {
+  const list = nowList.map((r) => ({
+    ...r, name: lastFirst(vas.get(r.email)?.name ?? r.savedName), client: clientsOf(r.email).join(', '),
+  }));
   const by = {
     name: (a, b) => a.name.localeCompare(b.name),
+    client: (a, b) => a.client.localeCompare(b.client) || a.name.localeCompare(b.name),
     since: (a, b) => a.since - b.since,
     length: (a, b) => b.since - a.since, // clocked in earlier = longer so far
   }[nowSort.key];
-  const rows = [...nowList].sort((a, b) => by(a, b) * nowSort.dir);
+  const rows = list.sort((a, b) => by(a, b) * nowSort.dir);
   $('nowRows').replaceChildren(...rows.map((r) => {
     const timer = el('span', { textContent: formatDuration(Date.now() - r.since) });
     timer.dataset.since = r.since.getTime();
-    return el('tr', {}, cell(r.name), cell(fmt(r.since)), cell(timer));
+    return el('tr', {}, cell(r.name), cell(r.client), cell(fmt(r.since)), cell(timer));
   }));
   show('nowEmpty', rows.length === 0);
   document.querySelectorAll('#nowHead button.sort').forEach((b) => {
@@ -360,8 +429,20 @@ document.querySelectorAll('#nowHead button.sort').forEach((b) => {
 let tsShifts = [];
 let tsSort = { key: 'clockIn', dir: 1 };
 
+// Client dropdown: every client in Employee demographics, plus any client on the shifts loaded (e.g. a VA who has since moved).
+function fillTsClients() {
+  const current = $('tsClient').value;
+  const clients = [...new Set([...[...vas.values()].map((v) => v.clientName), ...tsShifts.map((s) => s.client)].filter(Boolean))].sort();
+  $('tsClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }),
+    ...clients.map((c) => el('option', { value: c, textContent: c })));
+  if (clients.includes(current)) $('tsClient').value = current;
+}
+
+// A shift belongs to the client the VA worked for when they clocked in.
+const matchesClient = (s) => !$('tsClient').value || s.client === $('tsClient').value;
+
 // The filtered, sorted shifts currently on screen; the CSV and PDF use exactly these.
-const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
+const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesClient(s) && matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
 const totalsOf = (shifts) => summarize(shifts).map((r) => ({ ...r, clientName: vas.get(r.email)?.clientName || '' }));
 
 let tsLeave = [];
@@ -373,6 +454,7 @@ async function runTimesheet() {
     getDocs(query(collection(db, 'leaveRequests'), where('status', '==', 'approved'))),
   ]);
   tsShifts = shifts;
+  fillTsClients();
   tsLeave = leave.docs.map((d) => d.data())
     .filter((r) => periodsOverlap({ start: from, end: to }, { start: r.startDay, end: r.endDay }))
     .sort((a, b) => a.startDay.localeCompare(b.startDay));
@@ -393,11 +475,13 @@ function renderTimesheet() {
       cell(s.clockOut ? formatHM(paidMs(s)) : '', s.otHours ? el('span', { className: 'muted', textContent: ` incl. ${s.otHours} h OT` }) : null),
       cell(edit, ' ', del, s.edited ? el('span', { className: 'muted', textContent: ' edited' }) : null));
   }));
-  for (const b of document.querySelectorAll('button.sort')) {
+  for (const b of document.querySelectorAll('[data-panel="timesheets"] button.sort')) {
     b.closest('th').setAttribute('aria-sort', b.dataset.sort !== tsSort.key ? 'none' : tsSort.dir === 1 ? 'ascending' : 'descending');
   }
   show('tsEmpty', tsShifts.length > 0 && shown.length === 0);
-  const leave = tsLeave.filter((r) => matchesName(r, $('tsFilter').value));
+  const client = $('tsClient').value;
+  const leave = tsLeave.filter((r) => matchesName(r, $('tsFilter').value)
+    && (!client || (r.clientName || vas.get(r.email)?.clientName) === client));
   show('tsLeaveEmpty', leave.length === 0);
   $('tsLeaveRows').replaceChildren(...leave.map((r) => el('tr', {}, cell(r.name),
     cell(r.startDay === r.endDay ? fmtDay(r.startDay) : `${fmtDay(r.startDay)} to ${fmtDay(r.endDay)}`),
@@ -405,13 +489,14 @@ function renderTimesheet() {
   $('csvBtn').disabled = $('tsPrintBtn').disabled = $('xlsxBtn').disabled = shown.length === 0;
 }
 
-for (const b of document.querySelectorAll('button.sort')) {
+for (const b of document.querySelectorAll('[data-panel="timesheets"] button.sort')) {
   b.onclick = () => {
     tsSort = { key: b.dataset.sort, dir: tsSort.key === b.dataset.sort ? -tsSort.dir : 1 };
     renderTimesheet();
   };
 }
 $('tsFilter').oninput = () => renderTimesheet();
+$('tsClient').onchange = () => renderTimesheet();
 
 async function deleteShift(shift) {
   const when = `${shift.name}, ${fmt(shift.clockIn)}`;
@@ -433,7 +518,7 @@ $('tsForm').onsubmit = (e) => { e.preventDefault(); runTimesheet().catch(showErr
 
 // Downloads cover exactly the filtered, sorted rows on screen (e.g. one VA when filtered by name).
 const exportName = (ext) => {
-  const who = $('tsFilter').value.trim().replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  const who = [$('tsClient').value, $('tsFilter').value.trim()].filter(Boolean).join(' ').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
   return `cloversva-hours_${$('tsFrom').value}_to_${$('tsTo').value}${who ? `_${who}` : ''}.${ext}`;
 };
 
