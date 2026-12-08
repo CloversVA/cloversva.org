@@ -87,6 +87,7 @@ const footer = footerFor(COMPANY.email);
 
 // The day-by-day table on payslips. info = { leaves, holidays, startDate } (see payslipDayInfo in requests.js):
 // - approved leave/absence days get their request's tag;
+// - paid US holidays (saved on the payslip's days with holiday: name) are tagged "Paid US holiday";
 // - any other weekday with no clock-in is tagged "No clock-in", or "Holiday" if it is on the holiday list.
 // Weekdays before the VA's start date are tagged "Before start date"; days after yesterday (Eastern Time) are not marked. Payslips with typed-in hours
 // (no daily breakdown) only show leave days, since there is nothing to compare against.
@@ -94,7 +95,9 @@ const footer = footerFor(COMPANY.email);
 const FULL_DAY_HOURS = 8;
 
 export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', dayHours = FULL_DAY_HOURS } = {}) {
-  const rows = new Map((slip.days ?? []).map((x) => [x.day, { hours: x.hours, tag: '' }]));
+  const rows = new Map((slip.days ?? []).map((x) => [x.day, x.holiday
+    ? { hours: x.hours, tag: `Paid US holiday: ${x.holiday}`, kind: 'leave', paidHoliday: true }
+    : { hours: x.hours, tag: '' }]));
   for (const l of leaves) rows.set(l.day, { hours: rows.get(l.day)?.hours ?? 0, tag: l.label, kind: 'leave' });
   let absent = 0;
   let holidayCount = 0;
@@ -119,11 +122,12 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', 
     short += 1;
   }
   const list = [...rows].sort(([x], [y]) => x.localeCompare(y)).map(([day, r]) => ({ day, ...r }));
-  return { list, absent, short, holidayCount, leaveCount: leaves.length };
+  const paidHolidays = list.filter((r) => r.paidHoliday).length;
+  return { list, absent, short, holidayCount, paidHolidays, leaveCount: leaves.length };
 }
 
 function dailyTable(slip, info = {}) {
-  const { list, absent, short, holidayCount, leaveCount } = payslipDays(slip, info);
+  const { list, absent, short, holidayCount, paidHolidays, leaveCount } = payslipDays(slip, info);
   const startDate = info.startDate ?? '';
   const dayHours = info.dayHours || FULL_DAY_HOURS;
   if (!list.length) return '';
@@ -140,6 +144,7 @@ function dailyTable(slip, info = {}) {
 </table>
 ${startsLate(slip, startDate) ? `<p>Start date: <b>${esc(longDate(fromDay(startDate)))}</b>. Weekdays before it are marked "Before start date", not "No clock-in".</p>` : ''}
 ${notes.length ? `<p>${notes.join(' &middot; ')}. These days have no clocked hours, so they are not counted in the hours or amount above.</p>` : ''}
+${paidHolidays ? `<p>US holidays on weekdays, paid as a full shift: <b>${paidHolidays}</b>. Their hours are included above.</p>` : ''}
 ${short ? `<p>Days with less than ${dayHours} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
 }
 
@@ -188,7 +193,10 @@ ${footer}`);
 
 // The client's copy of one payslip: the VA's hours day by day at their USD billing rate. Never shows PHP pay or bank details.
 // slip: payslip doc data; usdRate: the VA's current USD rate; signatureUrl: the founder's signature or null.
-export function clientPayrollHtml(slip, usdRate, signatureUrl = null, info = {}) {
+export function clientPayrollHtml(fullSlip, usdRate, signatureUrl = null, info = {}) {
+  // Paid US holidays are paid to the VA but not billed to the client, so the client copy leaves them out (like invoices).
+  const holidayHours = (fullSlip.days ?? []).filter((d) => d.holiday).reduce((sum, d) => sum + d.hours, 0);
+  const slip = holidayHours ? { ...fullSlip, hours: round2(fullSlip.hours - holidayHours), days: fullSlip.days.filter((d) => !d.holiday) } : fullSlip;
   const amount = round3(slip.hours * usdRate);
   return page(`Hours ${slip.periodStart} ${slip.name}`, `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
