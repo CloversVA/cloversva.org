@@ -757,14 +757,20 @@ function saveJobRates(b, changes) {
 const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp() });
 
 let paySlips = [];
+let otherSlips = []; // payslips with other dates that share days with the period picked (e.g. made before a client's pay dates changed)
 let payBanks = new Map();
 
 async function loadPayroll() {
   const from = $('payFrom').value; const to = $('payTo').value;
-  const snap = await getDocs(query(collection(db, 'payslips'), where('periodStart', '==', from)));
-  paySlips = snap.docs.map((d) => d.data()).filter((s) => s.periodEnd === to)
-    .sort((a, b) => a.name.localeCompare(b.name) || (a.clientName ?? '').localeCompare(b.clientName ?? ''));
-  payBanks = new Map(await Promise.all(paySlips.map(async (s) => {
+  // Any payslip starting up to 31 days before the period, so ones with other dates that overlap it are found too.
+  const [y, m, d] = from.split('-').map(Number);
+  const earliest = dayKey(new Date(y, m - 1, d - 31));
+  const snap = await getDocs(query(collection(db, 'payslips'), where('periodStart', '>=', earliest), where('periodStart', '<=', to)));
+  const byName = (a, b) => a.name.localeCompare(b.name) || (a.clientName ?? '').localeCompare(b.clientName ?? '');
+  const all = snap.docs.map((x) => x.data());
+  paySlips = all.filter((s) => s.periodStart === from && s.periodEnd === to).sort(byName);
+  otherSlips = all.filter((s) => !(s.periodStart === from && s.periodEnd === to) && s.periodEnd >= from).sort(byName);
+  payBanks = new Map(await Promise.all([...paySlips, ...otherSlips].map(async (s) => {
     const b = await getDoc(doc(db, 'bank', s.email));
     return [s.email, b.exists() ? b.data() : null];
   })));
@@ -779,7 +785,14 @@ function renderPayroll() {
   $('payEmpty').textContent = client && paySlips.length ? `No payslips for ${client} in this period.` : 'No payslips for this period yet.';
   const total = round2(slips.reduce((sum, s) => sum + s.amount, 0));
   $('payTotal').textContent = slips.length ? `Total${client ? ` for ${client}` : ''}: ${formatPhp(total)}` : '';
-  $('payRows').replaceChildren(...slips.flatMap((s) => payrollRow(s, payBanks.get(s.email))));
+  // Payslips with other dates that overlap this period are listed underneath, so a wrong one can be found and deleted.
+  // The buttons at the top (create, recount, rates, mark all paid) never touch them.
+  const others = client ? otherSlips.filter((s) => s.clientName === client) : otherSlips;
+  $('payRows').replaceChildren(...slips.flatMap((s) => payrollRow(s, payBanks.get(s.email))),
+    ...(others.length ? [el('tr', { className: 'pay-other-head' }, el('td', { colSpan: 7 },
+      el('strong', { textContent: 'Other payslips with overlapping dates' }),
+      el('div', { className: 'muted', textContent: 'Made for different dates (for example, before a client\'s pay dates changed). Delete any that are wrong, then click Create payslips.' })))] : []),
+    ...others.flatMap((s) => payrollRow(s, payBanks.get(s.email))));
   // Show the rate the pending payslips share, so the box starts from what is in use.
   const rates = [...new Set(slips.filter((s) => s.status === 'pending').map((s) => s.phpRate))];
   if (document.activeElement !== $('payRate')) $('payRate').value = rates.length === 1 ? rates[0] : '';
@@ -896,7 +909,9 @@ function payrollRow(slip, bank) {
 
   // Everything for one payslip on one line: who, the numbers, the status, then the buttons.
   const who = el('div', { className: 'pay-who' }, el('strong', { textContent: slip.name }),
-    el('span', { className: 'muted', textContent: slip.clientName || 'No client' }));
+    el('span', { className: 'muted', textContent: slip.clientName || 'No client' }),
+    ...(slip.periodStart !== $('payFrom').value || slip.periodEnd !== $('payTo').value
+      ? [el('span', { className: 'muted', textContent: `${fmtDay(slip.periodStart)} to ${fmtDay(slip.periodEnd)}` })] : []));
   const buttons = el('div', { className: 'pay-buttons' }, paid, details, pdf, remove);
   const payUsd = jobByKey(slipKey(slip))?.usdRate;
   const row = el('tr', { className: 'pay-main' }, cell(who), numCell(slip.hours.toFixed(2)),
