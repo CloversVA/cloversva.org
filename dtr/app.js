@@ -5,18 +5,19 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=45';
-import { setMyBirthday, startBoard } from './board.js?v=27';
-import { startVaFiles } from './files.js?v=13';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=25';
-import { coeHtml, payslipHtml } from './docs.js?v=23';
+import { startAdmin } from './admin.js?v=81';
+import { jobsForShift, jobsOf, payScheduleOf, schedulePeriods, sharesShifts, timeZoneOf } from './clients.js?v=15';
+import { setMyBirthday, startBoard } from './board.js?v=29';
+import { startVaFiles } from './files.js?v=14';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=43';
+import { coeHtml, payslipHtml } from './docs.js?v=41';
 import { auth, db } from './firebase.js?v=2';
 import {
-  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, periodRange, zonedToDate,
-} from './report.js?v=14';
+  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,
+} from './report.js?v=15';
 import {
   $, TIME_ZONES, asDate, cell, displayTz, el, fmt, fmtDay, numCell, openDocument, setDisplayTz, show, showError,
-} from './ui.js?v=13';
+} from './ui.js?v=14';
 
 const MY_SHIFTS_SHOWN = 14;
 let mineDocs = [];
@@ -33,8 +34,26 @@ function renderMine() {
 
 let me = null; // the signed-in person's allowed/{email} record, kept live
 let myBank = null;
-// The founder's signature for payslip PDFs. VAs only get it if the database rules let them read settings/signature.
+// The founder's signature for payslip PDFs: from settings/payCycle (a copy admins keep there) or settings/signature.
 let signatureUrl = null;
+// Fetched again when a payslip PDF is made, so it is there even if the first try had not finished or failed.
+// The copy in settings/payCycle first (VAs may read it), then settings/signature (admins may read it).
+let signatureProblem = '';
+async function loadSignature() {
+  if (signatureUrl) return signatureUrl;
+  const problems = [];
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch((err) => { problems.push(`payCycle: ${err.code || err.message}`); return null; });
+  let sig = cycle?.data()?.signature;
+  if (!sig) {
+    if (cycle) problems.push('payCycle: no signature copy');
+    const snap = await getDoc(doc(db, 'settings', 'signature')).catch((err) => { problems.push(`signature: ${err.code || err.message}`); return null; });
+    sig = snap?.data()?.dataUrl;
+    if (snap && !sig) problems.push('signature: none saved');
+  }
+  signatureUrl = sig || null;
+  signatureProblem = sig ? '' : problems.join('; ');
+  return signatureUrl;
+}
 let myProfile = null;
 let unsubs = [];
 const track = (unsub) => unsubs.push(unsub);
@@ -183,76 +202,144 @@ onAuthStateChanged(auth, async (user) => {
 
 let openShift = null; // { entryId, since: Date } while on the clock
 
+// A VA can have more than one client under the same email (see clients.js); each has its own position and rates.
+const myJobs = () => jobsOf(me);
+const hasUsd = () => myJobs().some((j) => j.usdRate);
+// One value per client, labelled with the client when there is more than one.
+function perClient(show, none) {
+  const jobs = myJobs();
+  if (jobs.length === 1) return show(jobs[0]) || none;
+  return jobs.map((j) => `${j.clientName}: ${show(j) || none}`).join(' · ');
+}
+
 function renderMe() {
   $('whoName').textContent = me.name;
-  $('whoClient').textContent = me.clientName || '';
-  $('pClient').textContent = me.clientName || 'Not assigned yet';
-  $('pPosition').textContent = me.position || 'Not set';
-  $('pRate').textContent = me.phpRate ? `${formatPhp(me.phpRate)} per hour` : 'Not set';
-  $('pUsdRate').textContent = me.usdRate ? `${formatUsd(me.usdRate)} per hour` : 'Not set';
-  $('pStart').textContent = me.startDate ? fmtDay(me.startDate) : 'Not set';
-  $('myRate').textContent = me.phpRate ? `${formatPhp(me.phpRate)} per hour` : 'Not set yet';
-  $('myUsdRate').textContent = me.usdRate ? `${formatUsd(me.usdRate)} per hour` : 'Not set yet';
-  renderCurrentPeriod();
+  $('whoClient').textContent = myJobs().map((j) => j.clientName).filter(Boolean).join(', ');
+  $('pClient').textContent = myJobs().map((j) => j.clientName).filter(Boolean).join(', ') || 'Not assigned yet';
+  $('pPosition').textContent = perClient((j) => j.position, 'Not set');
+  $('pRate').textContent = perClient((j) => (j.phpRate ? `${formatPhp(j.phpRate)} per hour` : ''), 'Not set');
+  $('pUsdRate').textContent = perClient((j) => (j.usdRate ? `${formatUsd(j.usdRate)} per hour` : ''), '-');
+  // Most clients are paid in pesos only (Trust Home Care is billed in USD), so USD rates show only for a VA who has one.
+  document.querySelectorAll('.usdCol').forEach((x) => { x.hidden = !hasUsd(); });
+  $('pStart').textContent = perClient((j) => (j.startDate ? fmtDay(j.startDate) : ''), 'Not set');
+  fillClockClients();
+  watchCurrentPeriod(); // my clients may have changed, and with them my pay periods
   renderPayslips();
 }
+
+// Clock-in client choice, shown only to a VA with more than one client. The last one picked is remembered on this device.
+const CLOCK_CLIENT_KEY = 'cloversva.clockClient';
+function fillClockClients() {
+  const jobs = myJobs();
+  const many = jobs.length > 1 && !sharesShifts(me); // a VA whose shifts count for all their clients picks none
+  show('clockClientBox', many && !openShift);
+  if (!many) return;
+  let saved = $('clockClient').value;
+  if (!saved) try { saved = localStorage.getItem(CLOCK_CLIENT_KEY) ?? ''; } catch { /* private window */ }
+  $('clockClient').replaceChildren(...jobs.map((j) => el('option', { value: j.clientName, textContent: j.clientName || 'No client' })));
+  if (jobs.some((j) => j.clientName === saved)) $('clockClient').value = saved;
+}
+$('clockClient').onchange = () => { try { localStorage.setItem(CLOCK_CLIENT_KEY, $('clockClient').value); } catch { /* not saved: fine */ } };
+const clockInClient = () => (myJobs().length > 1 && !sharesShifts(me) ? $('clockClient').value : me.clientName ?? '');
+
+// The USD/hr cell for a client: "-" for clients paid in pesos only, and no cell at all when none of my clients has a USD rate.
+const usdCell = (job) => (hasUsd() ? [numCell(job.usdRate ? formatUsd(job.usdRate) : '-')] : []);
 
 // Payslip rows. Payslips don't store a USD rate, so the VA's current USD rate is shown.
 let mySlips = null;
 function renderPayslips() {
   if (!mySlips) return;
   show('myPayslipsEmpty', mySlips.length === 0);
-  const usd = me.usdRate ? formatUsd(me.usdRate) : '-';
   $('myPayslipRows').replaceChildren(...mySlips.map((s) => {
+    const job = myJobs().find((j) => (s.key ?? me.email) === j.key) ?? myJobs()[0]; // the client this payslip is for
+    const clientName = s.clientName || job.clientName || '';
     const btn = el('button', { textContent: 'Payslip PDF' });
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
-      const info = await payslipDayInfo(me.email, s.periodStart, s.periodEnd);
-      openDocument(payslipHtml({ ...s, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: me.startDate ?? '' }), w);
+      const [info, sig] = await Promise.all([payslipDayInfo(me.email, s.periodStart, s.periodEnd), loadSignature()]);
+      // Says why when the founder's signature could not be loaded, so it can be fixed (usually a database rule).
+      if (!sig) alert(`This payslip will print without the founder's signature: it could not be loaded (${signatureProblem || 'unknown'}). Please tell your admin.`);
+      openDocument(payslipHtml({ ...s, clientName, fullName: myProfile?.fullName, paidAt: asDate(s.paidAt) }, myBank, sig, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })
       : el('span', { className: 'pill pending', textContent: 'Pending' });
-    return el('tr', {}, cell(`${fmtDay(s.periodStart)} to ${fmtDay(s.periodEnd)}`), numCell(s.hours.toFixed(2)),
-      numCell(formatPhp(s.phpRate)), numCell(usd), numCell(formatPhp(s.amount)), cell(status), cell(btn));
+    const period = `${fmtDay(s.periodStart)} to ${fmtDay(s.periodEnd)}`;
+    return el('tr', {}, cell(period), cell(clientName || '-'), numCell(s.hours.toFixed(2)),
+      numCell(formatPhp(s.phpRate)), ...usdCell(job), numCell(formatPhp(s.amount)), cell(status), cell(btn));
   }));
 }
 
 // ---------- This pay period (an estimate until payroll makes the payslip) ----------
 
-let payAnchor = '2026-10-11';
+let payAnchor = null; // the company's pay cycle start, once loaded
 let periodShifts = [];
 let periodUnsub = null;
+let watchedRange = '';
+
+// Each client has its own pay period (most share the company's 14-day cycle; see payScheduleOf in clients.js).
+const myPeriod = (job) => schedulePeriods(payScheduleOf(job.clientName, payAnchor), calendarToday(BUSINESS_TZ), 0)[0];
+const periodText = (p) => `${fmtDay(p.start)} to ${fmtDay(p.end)}`;
 
 function renderCurrentPeriod() {
-  const [from, to] = periodRange('thisBiweek', calendarToday(BUSINESS_TZ), payAnchor).map((d) => dayKey(d));
-  $('curPeriod').textContent = `${fmtDay(from)} to ${fmtDay(to)}`;
+  if (!payAnchor) return;
+  const periods = myJobs().map(myPeriod);
+  const same = periods.every((p) => p.start === periods[0].start && p.end === periods[0].end);
+  $('curPeriod').textContent = same ? periodText(periods[0]) : 'Each client has its own pay period, shown below.';
   // Approved overtime lets a shift count past 8 hours, same as in payroll.
   const withOt = periodShifts.map((x) => ({ ...x, otHours: myOvertime.get(x.id)?.status === 'approved' ? myOvertime.get(x.id).extraHours : 0 }));
-  const { hours, amount } = payFor(withOt, me.phpRate || 0);
+  // One row per client in "Your clients and rates": that client's shifts in its own pay period, at its rate.
+  let hours = 0; let amount = 0;
+  const rows = myJobs().map((job, i) => {
+    const p = periods[i];
+    const tz = timeZoneOf(job.clientName); // Central Time for Good Life and SOS Care Now, like their payslips
+    const theirs = withOt.filter((x) => jobsForShift(me, x.client).some((j) => j.key === job.key) && within(dayKey(x.clockIn, tz), p));
+    const pay = payFor(theirs, job.phpRate, tz);
+    hours += pay.hours; amount += pay.amount;
+    return el('tr', {}, cell(job.clientName || 'Not assigned yet'), cell(job.position || '-'),
+      numCell(job.phpRate ? formatPhp(job.phpRate) : 'Not set yet'), ...usdCell(job), cell(periodText(p)),
+      numCell(pay.hours.toFixed(2)), numCell(job.phpRate ? formatPhp(pay.amount) : '-'));
+  });
+  $('myRateRows').replaceChildren(...rows);
   $('curHours').textContent = `${hmFromHours(hours)} (${hours.toFixed(2)} h)`;
-  $('curPay').textContent = me.phpRate ? formatPhp(amount) : 'Shown once your rate is set';
+  $('curPay').textContent = myJobs().some((j) => j.phpRate) ? formatPhp(amount) : 'Shown once your rate is set';
+}
+const within = (day, p) => day >= p.start && day <= p.end;
+
+async function loadPayCycle() {
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
+  if (cycle?.data()?.signature) signatureUrl = cycle.data().signature; // the founder's signature for payslip PDFs (copied by admins)
+  payAnchor = (cycle?.exists() && cycle.data().anchor) || '2026-10-11';
+  watchCurrentPeriod();
 }
 
-async function watchCurrentPeriod() {
-  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
-  if (cycle?.exists()) payAnchor = cycle.data().anchor;
-  const [first, last] = periodRange('thisBiweek', calendarToday(BUSINESS_TZ), payAnchor);
-  const dayAfter = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
+// Listens to my shifts from the earliest start to the latest end of my clients' current pay periods. Called again
+// when my clients change; it only starts a new listener when those dates move.
+function watchCurrentPeriod() {
+  if (!payAnchor) return;
+  const periods = myJobs().map(myPeriod);
+  const first = periods.map((p) => p.start).sort()[0];
+  const last = periods.map((p) => p.end).sort().at(-1);
+  // From the evening before (Central Time days start an hour after Eastern ones) to the day after the last one.
+  const [fy, fm, fd] = first.split('-').map(Number);
+  const dayBefore = dayKey(new Date(fy, fm - 1, fd - 1));
+  if (`${first}|${last}` === watchedRange) { renderCurrentPeriod(); return; }
+  watchedRange = `${first}|${last}`;
+  const [y, m, d] = last.split('-').map(Number);
+  const dayAfter = dayKey(new Date(y, m - 1, d + 2));
   periodUnsub?.();
   periodUnsub = onSnapshot(query(collection(db, 'entries'), where('email', '==', me.email),
-    where('clockIn', '>=', Timestamp.fromDate(zonedToDate(dayKey(first), '00:00', BUSINESS_TZ))),
-    where('clockIn', '<', Timestamp.fromDate(zonedToDate(dayKey(dayAfter), '00:00', BUSINESS_TZ))), orderBy('clockIn', 'desc')), (snap) => {
+    where('clockIn', '>=', Timestamp.fromDate(zonedToDate(dayBefore, '00:00', BUSINESS_TZ))),
+    where('clockIn', '<', Timestamp.fromDate(zonedToDate(dayAfter, '00:00', BUSINESS_TZ))), orderBy('clockIn', 'desc')), (snap) => {
     periodShifts = snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))
-      .map((x) => ({ id: x.id, clockIn: x.clockIn.toDate(), clockOut: asDate(x.clockOut) }));
+      .map((x) => ({ id: x.id, clockIn: x.clockIn.toDate(), clockOut: asDate(x.clockOut), client: x.client ?? '' }));
     renderCurrentPeriod();
   }, showError);
-  track(() => periodUnsub?.());
 }
-
 function startVa() {
+  track(() => { periodUnsub?.(); periodUnsub = null; watchedRange = ''; });
   renderMe();
-  watchCurrentPeriod();
+  loadPayCycle();
   startBoard(me, track, me.role === 'admin');
   startVaFiles(me, track);
   startVaRequests(me, track, () => { renderMine(); renderCurrentPeriod(); });
@@ -268,6 +355,16 @@ function startVa() {
     const data = snap.data({ serverTimestamps: 'estimate' });
     openShift = data ? { entryId: data.entryId, since: data.clockIn.toDate() } : null;
     $('clockState').textContent = openShift ? `On the clock since ${fmt(openShift.since)}` : 'You are clocked out.';
+    fillClockClients();
+    // With more than one client, say which one this shift is for.
+    if (openShift && myJobs().length > 1) {
+      const shown = openShift;
+      getDoc(doc(db, 'entries', shown.entryId)).then((entry) => {
+        if (openShift === shown && entry.exists() && entry.data().client) {
+          $('clockState').textContent = `On the clock for ${entry.data().client} since ${fmt(shown.since)}`;
+        }
+      }).catch(() => { /* the client just isn't shown */ });
+    }
     $('clockLabel').textContent = openShift ? 'Clock out' : 'Clock in';
     $('clockBtn').classList.toggle('on', !!openShift);
     const timer = $('clockTimer');
@@ -281,8 +378,8 @@ function startVa() {
     renderMine();
   }, showError));
 
-  getDoc(doc(db, 'settings', 'signature')).then((snap) => { signatureUrl = snap.exists() ? snap.data().dataUrl : null; })
-    .catch(() => { signatureUrl = null; }); // not allowed for VAs yet: payslips print without it
+  getDoc(doc(db, 'settings', 'signature')).then((snap) => { if (snap.exists()) signatureUrl = snap.data().dataUrl; })
+    .catch(() => {}); // VAs may not read it: the copy in settings/payCycle (loadPayCycle) is used instead
   mySlips = null; // don't show the previous person's payslips after a sign-out and sign-in
   track(onSnapshot(query(collection(db, 'payslips'), where('email', '==', me.email)), (snap) => {
     mySlips = snap.docs.map((d) => d.data()).sort((a, b) => b.periodStart.localeCompare(a.periodStart));
@@ -336,7 +433,7 @@ $('clockBtn').onclick = async () => {
       b.delete(statusRef);
     } else {
       const entryRef = doc(collection(db, 'entries'));
-      b.set(entryRef, { email: me.email, name: me.name, clockIn: serverTimestamp(), clockOut: null, client: me.clientName ?? '' });
+      b.set(entryRef, { email: me.email, name: me.name, clockIn: serverTimestamp(), clockOut: null, client: clockInClient() });
       b.set(statusRef, { entryId: entryRef.id, clockIn: serverTimestamp(), name: me.name });
     }
     await b.commit();

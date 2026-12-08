@@ -1,13 +1,14 @@
 // Printable documents (payslip, invoice, certificate, timesheet), opened in a new tab where
 // the browser's "Save as PDF" turns them into files. Every value goes through esc().
-import { dayKey, esc, formatHM, formatPhp, formatUsd, hmFromHours, round2, round3 } from './report.js?v=14';
+import { timeZoneOf } from './clients.js?v=15';
+import { dayKey, esc, formatHM, formatPhp, formatUsd, hmFromHours, round2, round3 } from './report.js?v=15';
 
 export const COMPANY = {
   legalName: 'Clovers Virtual Assistance Services',
   shortName: 'CLOVERS VA',
   phone: '09201568952',
   email: 'support@cloverva.org',
-  signatory: 'Diana A. Jaime',
+  signatory: 'Diana Antonio Jaime',
   signatoryTitle: 'Founder',
   place: 'Binangonan, Rizal, Philippines',
 };
@@ -15,6 +16,17 @@ export const COMPANY = {
 const asset = (name) => new URL(`../images/${name}`, location.href).href;
 const longDate = (d) => d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 const fromDay = (day) => new Date(`${day}T00:00`);
+// File names (the PDF's title is what "Save as PDF" suggests), e.g.
+// "Diana Antonio Jaime - Trust Home Care Inc Copy - Dec 3 to Dec 16, 2026".
+const shortDay = (day) => fromDay(day).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+export const rangeText = (start, end) => (start.slice(0, 4) === end.slice(0, 4)
+  ? `${shortDay(start)} to ${shortDay(end)}, ${end.slice(0, 4)}`
+  : `${shortDay(start)}, ${start.slice(0, 4)} to ${shortDay(end)}, ${end.slice(0, 4)}`);
+const plain = (s) => String(s || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().replace(/\.+$/, '');
+const personOf = (slip) => plain(slip.fullName || slip.name);
+export const copyFileName = (slip) => `${personOf(slip)} - ${plain(slip.clientName || 'No client')} Copy - ${rangeText(slip.periodStart, slip.periodEnd)}`;
+export const payslipFileName = (slip) => `${personOf(slip)} - ${plain(slip.clientName || 'No client')} Payslip - ${rangeText(slip.periodStart, slip.periodEnd)}`;
+export const invoiceFileName = (client, start, end) => `${plain(client)} Invoice - ${rangeText(start, end)}`;
 const periodText = (start, end) => `${longDate(fromDay(start))} to ${longDate(fromDay(end))}`;
 const masked = (acct) => (acct ? `•••• ${String(acct).slice(-4)}` : '');
 
@@ -55,13 +67,12 @@ function page(title, body, extraCss = '') {
   .footer { text-align: center; margin-top: 40px; font-family: Poppins, sans-serif; font-weight: 600; letter-spacing: .06em; }
   .footer .thanks { color: #81be39; }
   .footer .contact { color: #0a5a2e; }
-  .sign { margin-top: 48px; }
-  .sign .line { width: 240px; border-bottom: 1px solid #152318; height: 36px; position: relative; z-index: 1; }
+  .sign { margin-top: 48px; width: 240px; text-align: center; position: relative; } /* name, title and company centered under the line */
+  .sign .line { width: 240px; border-bottom: 1px solid #152318; height: 50px; }
   .sign .line + div { margin-top: 10px; }
-  /* The signature sits on the line, dipping just below it; the line is drawn on top so it never gets covered,
-     and the name starts below the dip so the two never overlap. */
-  .sign .sig { display: block; height: 70px; max-width: 220px; object-fit: contain; object-position: left bottom;
-    margin: 0 0 -42px 10px; mix-blend-mode: multiply; position: relative; z-index: 0; }
+  /* The signature (a see-through PNG) is laid over the line and the top of the name, like a pen signature on paper. */
+  .sign .sig { position: absolute; top: 0; left: 50%; transform: translateX(-50%); height: 80px; max-width: 230px;
+    object-fit: contain; mix-blend-mode: multiply; z-index: 2; }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #fde9c8; color: #7a4a00; font-size: 12px; font-weight: 600; }
   tr.leave td { background: #fff8ec; }
   tr.absent td { background: #fdeeee; }
@@ -87,14 +98,17 @@ const footer = footerFor(COMPANY.email);
 
 // The day-by-day table on payslips. info = { leaves, holidays, startDate } (see payslipDayInfo in requests.js):
 // - approved leave/absence days get their request's tag;
+// - paid US holidays (saved on the payslip's days with holiday: name) are tagged "Paid US holiday";
 // - any other weekday with no clock-in is tagged "No clock-in", or "Holiday" if it is on the holiday list.
 // Weekdays before the VA's start date are tagged "Before start date"; days after yesterday (Eastern Time) are not marked. Payslips with typed-in hours
 // (no daily breakdown) only show leave days, since there is nothing to compare against.
 // payslipDays returns the tagged day list (also used by the Details list in VA invoices); dailyTable prints it.
 const FULL_DAY_HOURS = 8;
 
-export function payslipDays(slip, { leaves = [], holidays = [], startDate = '' } = {}) {
-  const rows = new Map((slip.days ?? []).map((x) => [x.day, { hours: x.hours, tag: '' }]));
+export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', endDate = '', lateHours = FULL_DAY_HOURS } = {}) {
+  const rows = new Map((slip.days ?? []).map((x) => [x.day, x.holiday
+    ? { hours: x.hours, tag: `Paid US holiday: ${x.holiday}`, kind: 'leave', paidHoliday: true }
+    : { hours: x.hours, tag: '' }]));
   for (const l of leaves) rows.set(l.day, { hours: rows.get(l.day)?.hours ?? 0, tag: l.label, kind: 'leave' });
   let absent = 0;
   let holidayCount = 0;
@@ -105,40 +119,46 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '' }
       const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
       if (weekday === 0 || weekday === 6 || rows.has(day)) continue;
       if (startDate && day < startDate) { rows.set(day, { hours: 0, tag: 'Before start date', kind: 'before' }); continue; }
+      if (endDate && day > endDate) { rows.set(day, { hours: 0, tag: 'After last day', kind: 'before' }); continue; }
       if (holidayOn.has(day)) { rows.set(day, { hours: 0, tag: `Holiday: ${holidayOn.get(day)}`, kind: 'leave' }); holidayCount += 1; }
       else { rows.set(day, { hours: 0, tag: 'No clock-in', kind: 'absent' }); absent += 1; }
     }
   }
-  // Weekdays with some clocked time but less than a full 8-hour day (and no leave tag) are marked as a late log-in deduction.
+  // Weekdays with some clocked time but less than a full day (and no leave tag) are marked as a late log-in deduction.
+  // A full day is 8 hours unless the VA's job says otherwise (e.g. 4 for a part-time shift). All logged hours are still paid.
   let short = 0;
   for (const [day, r] of rows) {
     const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
-    if (r.tag || !r.hours || r.hours >= FULL_DAY_HOURS || weekday === 0 || weekday === 6) continue;
+    if (r.tag || !r.hours || r.hours >= lateHours || weekday === 0 || weekday === 6) continue;
     rows.set(day, { ...r, tag: 'Deduction due to late log in', kind: 'short' });
     short += 1;
   }
   const list = [...rows].sort(([x], [y]) => x.localeCompare(y)).map(([day, r]) => ({ day, ...r }));
-  return { list, absent, short, holidayCount, leaveCount: leaves.length };
+  const paidHolidays = list.filter((r) => r.paidHoliday).length;
+  return { list, absent, short, holidayCount, paidHolidays, leaveCount: leaves.length };
 }
 
 function dailyTable(slip, info = {}) {
-  const { list, absent, short, holidayCount, leaveCount } = payslipDays(slip, info);
+  const { list, absent, short, holidayCount, paidHolidays, leaveCount } = payslipDays(slip, info);
   const startDate = info.startDate ?? '';
+  const lateHours = info.lateHours ?? FULL_DAY_HOURS; // 0 = this VA is never tagged
   if (!list.length) return '';
   const notes = [
     leaveCount ? `Approved leave and absence days: <b>${leaveCount}</b>` : '',
     absent ? `Days with no clock-in: <b>${absent}</b>` : '',
     holidayCount ? `Holidays with no clock-in: <b>${holidayCount}</b>` : '',
   ].filter(Boolean);
-  return `<p class="label">Daily hours (Eastern Time)</p>
+  return `<p class="label">Daily hours (${timeZoneOf(slip.clientName) === 'America/Chicago' ? 'Central Time' : 'Eastern Time'})</p>
 <table class="grid">
   <thead><tr><th>Date</th><th class="num">Hours (H:MM)</th><th>Note</th></tr></thead>
   <tbody>${list.map((r) => `<tr${r.tag ? ` class="${r.kind}"` : ''}><td>${esc(longDate(fromDay(r.day)))}</td>
     <td class="num">${r.hours ? esc(hmFromHours(r.hours)) : '-'}</td><td>${r.tag ? `<span class="tag">${esc(r.tag)}</span>` : ''}</td></tr>`).join('')}</tbody>
 </table>
+${info.endDate && info.endDate <= slip.periodEnd ? `<p>Last working day: <b>${esc(longDate(fromDay(info.endDate)))}</b>. Weekdays after it are marked "After last day" and not paid.</p>` : ''}
 ${startsLate(slip, startDate) ? `<p>Start date: <b>${esc(longDate(fromDay(startDate)))}</b>. Weekdays before it are marked "Before start date", not "No clock-in".</p>` : ''}
 ${notes.length ? `<p>${notes.join(' &middot; ')}. These days have no clocked hours, so they are not counted in the hours or amount above.</p>` : ''}
-${short ? `<p>Days with less than ${FULL_DAY_HOURS} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
+${paidHolidays ? `<p>US holidays on weekdays, paid as a full shift: <b>${paidHolidays}</b>. Their hours are included above.</p>` : ''}
+${short ? `<p>Days with less than ${lateHours} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
 }
 
 // True when the VA started (was hired) after the first day of this pay period.
@@ -156,10 +176,10 @@ function nextDay(day) {
 }
 
 // slip: payslip doc data; bank: the VA's {bankName, accountName, accountNumber} or null; info: see dailyTable().
-// The VA's payslip is not signed (signatureUrl is ignored); the client copy and invoice still are.
+// slip.fullName (optional) is used in the file name only.
 export function payslipHtml(slip, bank, signatureUrl = null, info = {}) {
   const paid = slip.status === 'paid' && slip.paidAt;
-  return page(`Payslip ${slip.periodStart} ${slip.name}`, `
+  return page(payslipFileName(slip), `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
 <h1>PAYSLIP</h1>
 <table class="meta">
@@ -180,14 +200,16 @@ ${bank ? `<table class="meta">
   <tr><td>Account name</td><td>: ${esc(bank.accountName)}</td></tr>
   <tr><td>Account number</td><td>: ${esc(masked(bank.accountNumber))}</td></tr>
 </table>` : '<p>No bank details on file yet.</p>'}
+${signBlock(signatureUrl)}
 ${footer}`);
 }
 
 // The client's copy of one payslip: the VA's hours day by day at their USD billing rate. Never shows PHP pay or bank details.
 // slip: payslip doc data; usdRate: the VA's current USD rate; signatureUrl: the founder's signature or null.
+// Paid US holidays are billed to the client too, so they are in the hours and the day list like on the VA's payslip.
 export function clientPayrollHtml(slip, usdRate, signatureUrl = null, info = {}) {
   const amount = round3(slip.hours * usdRate);
-  return page(`Hours ${slip.periodStart} ${slip.name}`, `
+  return page(copyFileName(slip), `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
 <h1>STATEMENT OF HOURS</h1>
 <table class="meta">
@@ -216,7 +238,7 @@ export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, d
   }).join('');
   const hours = round2(lines.reduce((s, l) => s + l.hours, 0));
   const amount = round3(lines.reduce((s, l) => s + round3(l.hours * l.usdRate), 0));
-  return page(`Invoice ${clientName} ${dayKey(invoiceDate)}`, `
+  return page(invoiceFileName(clientName, periodStart, periodEnd), `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
 <table class="meta" style="margin-top:24px;width:100%">
   <tr><td class="label">Invoice date :</td><td>${esc(longDate(invoiceDate))}</td><td class="label">Bill to</td></tr>

@@ -114,10 +114,12 @@ export const shiftMs = (s) => (s.clockOut ? s.clockOut - s.clockIn : 0);
 export const paidMs = (s) => Math.min(shiftMs(s), (MAX_SHIFT_HOURS + (s.otHours || 0)) * MS_PER_HOUR);
 
 // Totals per VA. Open shifts are counted separately, never added to hours.
-export function summarize(shifts) {
+// keyOf groups the rows: by VA (email) unless given, e.g. by VA and client.
+export function summarize(shifts, keyOf = (s) => s.email) {
   const byEmail = new Map();
   for (const s of shifts) {
-    const row = byEmail.get(s.email) ?? { email: s.email, name: s.name, shifts: 0, hours: 0, paidHours: 0, open: 0 };
+    const key = keyOf(s);
+    const row = byEmail.get(key) ?? { key, email: s.email, name: s.name, shifts: 0, hours: 0, paidHours: 0, open: 0 };
     if (s.clockOut) {
       row.shifts += 1;
       row.hours += shiftMs(s) / MS_PER_HOUR;
@@ -125,7 +127,7 @@ export function summarize(shifts) {
     } else {
       row.open += 1;
     }
-    byEmail.set(s.email, row);
+    byEmail.set(key, row);
   }
   return [...byEmail.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
@@ -162,9 +164,9 @@ export function invoiceLines(shifts, tz = BUSINESS_TZ) {
 
 export function shiftRows(shifts, formatDate = (d) => d.toISOString()) {
   return [
-    ['Name', 'Email', 'Clock in', 'Clock out', 'Hours (H:MM)', 'Hours (decimal)', 'Paid hours (H:MM)'],
+    ['Name', 'Email', 'Client', 'Clock in', 'Clock out', 'Hours (H:MM)', 'Hours (decimal)', 'Paid hours (H:MM)'],
     ...shifts.map((s) => [
-      s.name, s.email, formatDate(s.clockIn), s.clockOut ? formatDate(s.clockOut) : '',
+      s.name, s.email, s.client ?? '', formatDate(s.clockIn), s.clockOut ? formatDate(s.clockOut) : '',
       s.clockOut ? formatHM(shiftMs(s)) : '', s.clockOut ? round2(shiftMs(s) / MS_PER_HOUR) : '', s.clockOut ? formatHM(paidMs(s)) : '',
     ]),
   ];
@@ -172,8 +174,8 @@ export function shiftRows(shifts, formatDate = (d) => d.toISOString()) {
 
 export function totalsRows(summary) {
   return [
-    ['Name', 'Email', 'Shifts', 'Total hours (H:MM)', 'Total hours (decimal)', 'Paid hours (H:MM)', 'Paid hours (decimal)', 'Still open'],
-    ...summary.map((r) => [r.name, r.email, r.shifts, hmFromHours(r.hours), round2(r.hours), hmFromHours(r.paidHours), round2(r.paidHours), r.open || '']),
+    ['Name', 'Email', 'Client', 'Shifts', 'Total hours (H:MM)', 'Total hours (decimal)', 'Paid hours (H:MM)', 'Paid hours (decimal)', 'Still open'],
+    ...summary.map((r) => [r.name, r.email, r.clientName ?? '', r.shifts, hmFromHours(r.hours), round2(r.hours), hmFromHours(r.paidHours), round2(r.paidHours), r.open || '']),
   ];
 }
 

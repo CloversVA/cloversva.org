@@ -4,8 +4,8 @@ import {
   addDoc, collection, deleteDoc, doc, getDoc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import { db } from './firebase.js?v=2';
-import { addDays, dayKey, nextOccurrence } from './report.js?v=14';
-import { $, cell, downloadBlob, el, fmt, fmtDay, show, showError } from './ui.js?v=13';
+import { addDays, dayKey, nextOccurrence } from './report.js?v=15';
+import { $, cell, downloadBlob, el, fmt, fmtDay, show, showError } from './ui.js?v=14';
 
 const UPCOMING_DAYS = 45;
 // Birthday and holiday posts stay on the board this many days, so late greetings still land.
@@ -312,9 +312,11 @@ async function deletePost(p) {
 
 // ---------- Photos, videos and files on posts ----------
 
-// Older posts: the file was split into pieces saved in the database ("announcementMedia"), since the free plan has
-// no file storage. Good-vibes posts instead point at a short clip kept on the website (media.src, a file in /images),
-// shown like a GIF.
+// The free plan has no file storage, so an uploaded file is split into pieces small enough for one database record each
+// ("announcementMedia"; base64 makes each piece 4/3 bigger, staying under the 1 MB record limit). Good-vibes posts instead
+// point at a short clip kept on the website (media.src, a file in /images), shown like a GIF.
+const MEDIA_MAX_MB = 15;
+const CHUNK_BYTES = 675_000;
 const mediaUrls = new Map(); // post id -> Promise of a blob: URL
 
 function loadMedia(id, media) {
@@ -377,6 +379,48 @@ function mediaBlock(id, media) {
 }
 
 const sizeLabel = (bytes) => (bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
+
+const base64Of = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(r.result.slice(r.result.indexOf(',') + 1));
+  r.onerror = () => reject(new Error('That file could not be read.'));
+  r.readAsDataURL(blob);
+});
+
+// A small still from about a second in, shown before the video is played. Null if the browser can't read the video.
+function videoPoster(file) {
+  return new Promise((resolve) => {
+    const video = el('video', { muted: true, preload: 'auto', src: URL.createObjectURL(file) });
+    const done = (result) => { URL.revokeObjectURL(video.src); resolve(result); };
+    setTimeout(() => done(null), 8000);
+    video.onerror = () => done(null);
+    video.onloadeddata = () => { video.currentTime = Math.min(1, video.duration / 2 || 0); };
+    video.onseeked = () => {
+      const scale = Math.min(1, 640 / video.videoWidth);
+      const canvas = el('canvas', { width: Math.round(video.videoWidth * scale), height: Math.round(video.videoHeight * scale) });
+      canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+      done(canvas.toDataURL('image/jpeg', 0.7));
+    };
+  });
+}
+
+// Saves the pieces first, so nobody sees a post whose file is still uploading.
+async function uploadMedia(postId, file) {
+  const kind = file.type.startsWith('video/') ? 'video' : file.type.startsWith('image/') ? 'image' : 'file';
+  const chunks = Math.ceil(file.size / CHUNK_BYTES);
+  try {
+    for (let i = 0; i < chunks; i += 1) {
+      $('postNote').textContent = `Uploading ${Math.round((i / chunks) * 100)}%...`;
+      const data = await base64Of(file.slice(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES));
+      await setDoc(doc(db, 'announcementMedia', `${postId}_${i}`), { post: postId, i, data });
+    }
+  } catch (err) {
+    for (let i = 0; i < chunks; i += 1) deleteDoc(doc(db, 'announcementMedia', `${postId}_${i}`)).catch(() => {});
+    throw err;
+  }
+  const poster = kind === 'video' ? await videoPoster(file) : null;
+  return { kind, mime: file.type || 'application/octet-stream', name: file.name.slice(0, 200), size: file.size, chunks, poster };
+}
 
 // ---------- Greeting banner and "new announcement" alert ----------
 
@@ -452,6 +496,27 @@ const joinNames = (names) => (names.length < 2 ? names.join('') : `${names.slice
 
 // ---------- Admin ----------
 
+// "Post an announcement": a title, a message and an optional uploaded photo, video or file.
+$('postForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const file = $('postMedia').files[0];
+  if (file && file.size > MEDIA_MAX_MB * 1024 * 1024) {
+    $('postNote').textContent = `That file is ${(file.size / 1048576).toFixed(1)} MB. The limit is ${MEDIA_MAX_MB} MB; trim or compress it and try again.`;
+    return;
+  }
+  if (file && file.size === 0) { $('postNote').textContent = 'That file is empty. Pick another one.'; return; }
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  try {
+    const ref = doc(collection(db, 'announcements'));
+    const post = { title: $('postTitle').value.trim(), body: $('postBody').value.trim(), by: me.email, byName: me.name, at: serverTimestamp() };
+    if (file) post.media = await uploadMedia(ref.id, file);
+    await setDoc(ref, post);
+    e.target.reset();
+    $('postNote').textContent = 'Posted.';
+  } catch (err) { $('postNote').textContent = ''; showError(err); } finally { button.disabled = false; }
+};
+
 // One-click "good vibes" posts: a short message and an animation (a looping clip) that lives on the website, so nothing is uploaded.
 const VIBES = {
   soon: {
@@ -481,8 +546,8 @@ for (const button of document.querySelectorAll('[data-vibe]')) {
       // Saved like a plain text announcement (the database rules accept that shape); the animation is added on screen
       // by matching the title, see vibeMedia().
       await setDoc(doc(collection(db, 'announcements')), { title: v.title, body: v.body, by: me.email, byName: me.name, at: serverTimestamp() });
-      $('postNote').textContent = 'Posted.';
-    } catch (err) { $('postNote').textContent = ''; showError(err); } finally { button.disabled = false; }
+      $('vibeNote').textContent = 'Posted.';
+    } catch (err) { $('vibeNote').textContent = ''; showError(err); } finally { button.disabled = false; }
   };
 }
 

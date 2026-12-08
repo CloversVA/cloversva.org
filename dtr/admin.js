@@ -1,21 +1,25 @@
 import {
-  Timestamp, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
+  Timestamp, collection, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=23';
-import { setFileAudience, startAdminFiles } from './files.js?v=13';
+import {
+  emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
+} from './clients.js?v=15';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=41';
+import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
+import { downloadBackup } from './backup.js?v=1';
 import { db } from './firebase.js?v=2';
 import {
-  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, invoiceLines, matchesName,
-  paidMs, payFor, payPeriods, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
+  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, matchesName,
+  paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
-} from './report.js?v=14';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=25';
+} from './report.js?v=15';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=43';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
-} from './ui.js?v=13';
+} from './ui.js?v=14';
 
 const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under Company details
 
@@ -24,17 +28,39 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // What the client is billed is set separately in Client invoices > VA rates and kept in settings/clientRates, so changing
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp'];
+// extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
-let clientRates = {}; // email -> USD/hr billed to the client
-const clientRateOf = (email) => {
-  const saved = clientRates[email];
-  return saved !== undefined && saved !== null ? Number(saved) || 0 : Number(vas.get(email)?.usdRate) || 0;
+// Extra details per VA that are not on their allowed/{email} record (the database rules only allow certain fields there):
+// endDates: { email: last working day } for deactivated VAs; noHolidayPay: { email: [US holiday days not paid to them] }.
+// They are merged into the records in `vas`, as endDate and noHolidayPay, and never written back to allowed/.
+const VA_EXTRAS_DOC = () => doc(db, 'settings', 'vaExtras');
+let vaExtras = {};
+let allowedRecords = [];
+function setVas() {
+  vas = new Map(allowedRecords.map((r) => [r.email, {
+    ...r, endDate: vaExtras.endDates?.[r.email] ?? '', noHolidayPay: vaExtras.noHolidayPay?.[r.email] ?? [],
+  }]));
+}
+let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
+const clientRateOf = (key) => {
+  const saved = clientRates[key];
+  return saved !== undefined && saved !== null ? Number(saved) || 0 : jobByKey(key)?.usdRate || 0;
 };
 const pick = (o) => Object.fromEntries(VA_FIELDS.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 
 let me = null;
-let vas = new Map(); // email -> allowed record, kept live
+let vas = new Map(); // email -> allowed record (plus settings/vaExtras), kept live
+
+// Jobs: one per VA per client (see clients.js).
+const allJobs = () => [...vas.values()].flatMap(jobsOf);
+const jobByKey = (key) => jobsOf(vas.get(emailOfKey(key))).find((j) => j.key === key);
+const jobOfShift = (s) => jobForClient(vas.get(s.email), s.client);
+// Whether a shift counts toward a client: its own client, or any of the VA's clients if they share shifts (clients.js).
+const countsFor = (s, client) => s.client === client
+  || (sharesShifts(vas.get(s.email)) && jobsOf(vas.get(s.email)).some((j) => j.clientName === client));
+const slipKey = (slip) => slip.key ?? slip.email; // payslips made before VAs could have several clients have no key
+const allClients = () => [...new Set(allJobs().map((j) => j.clientName).filter(Boolean))].sort();
 
 export function startAdmin(signedIn, track) {
   me = signedIn;
@@ -42,7 +68,7 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'status'), (snap) => {
     nowList = snap.docs.map((d) => {
       const data = d.data({ serverTimestamps: 'estimate' });
-      return { name: lastFirst(vas.get(d.id)?.name ?? data.name), since: data.clockIn.toDate() };
+      return { email: d.id, savedName: data.name, since: data.clockIn.toDate() };
     });
     renderNow();
   }, showError));
@@ -50,14 +76,21 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'requests'), renderRequests, showError));
 
   track(onSnapshot(collection(db, 'allowed'), (snap) => {
-    vas = new Map(snap.docs.map((d) => [d.id, { email: d.id, ...d.data() }]));
+    allowedRecords = snap.docs.map((d) => ({ email: d.id, ...d.data() }));
+    setVas();
     renderVas();
+    renderNow(); // names and clients on "On the clock" come from these records
     setFileAudience([...vas.values()]);
-    const clients = [...new Set([...vas.values()].map((v) => v.clientName).filter(Boolean))].sort();
+    const clients = allClients();
     $('clientList').replaceChildren(...clients.map((c) => el('option', { value: c })));
     const current = $('invClient').value;
     $('invClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(current)) $('invClient').value = current;
+    if ($('invClient').value !== current) {
+      if (followsPayPeriod('inv')) setPeriod('inv', lastKind.inv); // the first client listed may have its own pay dates
+      setInvoiceDue();
+    }
+    fillTsClients();
     const payClient = $('payClient').value;
     $('payClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }), ...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(payClient)) $('payClient').value = payClient;
@@ -66,6 +99,11 @@ export function startAdmin(signedIn, track) {
     refreshLeave();
   }, showError));
 
+  track(onSnapshot(VA_EXTRAS_DOC(), (snap) => {
+    vaExtras = snap.exists() ? snap.data() : {};
+    setVas();
+    renderVas();
+  }, (err) => { console.warn('Could not load settings/vaExtras.', err); }));
   track(onSnapshot(CLIENT_RATES_DOC(), (snap) => {
     clientRates = snap.exists() ? (snap.data().rates ?? {}) : {};
     renderInvoiceRates();
@@ -81,26 +119,55 @@ export function startAdmin(signedIn, track) {
   });
   startAdminFiles(me, track);
 
-  const due = calendarToday(BUSINESS_TZ); due.setDate(due.getDate() + 7);
-  $('invDue').value = toDateInput(due);
+  setInvoiceDue();
   // Pay periods depend on the saved pay-cycle start date, so set them once it has loaded.
   loadCompany().finally(() => {
     setPeriod('ts', 'thisBiweek');
     fillPayPeriods();
     setPeriod('inv', 'lastBiweek');
+    setInvoiceDue();
   });
   loadSignature();
 }
 
 // ---------- Periods ----------
 
+// "This/Last pay period" follow the pay schedule of the client picked on that screen (see payScheduleOf in clients.js);
+// with all clients, the company's 14-day cycle.
+const lastKind = {}; // the period button last clicked on each screen, so changing the client can move to its pay period
 function setPeriod(prefix, kind) {
+  lastKind[prefix] = kind;
+  if (kind === 'thisBiweek' || kind === 'lastBiweek') {
+    const [current, previous] = schedulePeriods(payScheduleOf($(`${prefix}Client`).value, payAnchor), calendarToday(BUSINESS_TZ), 1);
+    const p = kind === 'thisBiweek' ? current : previous;
+    [$(`${prefix}From`).value, $(`${prefix}To`).value] = [p.start, p.end];
+    return;
+  }
   const [from, to] = periodRange(kind, calendarToday(BUSINESS_TZ), payAnchor);
   $(`${prefix}From`).value = toDateInput(from);
   $(`${prefix}To`).value = toDateInput(to);
 }
+const followsPayPeriod = (prefix) => lastKind[prefix] === 'thisBiweek' || lastKind[prefix] === 'lastBiweek';
 
-const AFTER_PERIOD = { ts: () => runTimesheet(), inv: () => {} };
+const AFTER_PERIOD = { ts: () => runTimesheet(), inv: () => setInvoiceDue() };
+
+// Starting due date on Client invoices (it can still be changed by hand). Good Life is due the Friday of the week
+// after its pay period ends (period 11/22 to 12/05/2026 is due Friday 12/11/2026); every other client, today + 7 days.
+const isGoodLife = (client) => /good\s*life/i.test(client || '');
+function setInvoiceDue() {
+  let due = calendarToday(BUSINESS_TZ); due.setDate(due.getDate() + 7);
+  const to = $('invTo').value;
+  if (isGoodLife($('invClient').value) && to) {
+    const [y, m, d] = to.split('-').map(Number);
+    due = new Date(y, m - 1, d + 1); // the day after the period ends (a Sunday for a pay period)...
+    due.setDate(due.getDate() + ((5 - due.getDay() + 7) % 7)); // ...then the first Friday from there
+  }
+  $('invDue').value = toDateInput(due);
+}
+$('invClient').addEventListener('change', () => { if (followsPayPeriod('inv')) setPeriod('inv', lastKind.inv); setInvoiceDue(); });
+$('invTo').addEventListener('change', setInvoiceDue);
+for (const id of ['invFrom', 'invTo']) $(id).addEventListener('change', () => { lastKind.inv = null; });
+for (const id of ['tsFrom', 'tsTo']) $(id).addEventListener('change', () => { lastKind.ts = null; });
 for (const btn of document.querySelectorAll('[data-period]')) {
   btn.onclick = () => {
     setPeriod(btn.dataset.for, btn.dataset.period);
@@ -109,6 +176,12 @@ for (const btn of document.querySelectorAll('[data-period]')) {
 }
 
 const nextDay = (day) => new Date(Date.UTC(...day.split('-').map((n, i) => Number(n) - (i === 1 ? 1 : 0))) + 86_400_000).toISOString().slice(0, 10);
+const prevDay = (day) => new Date(Date.UTC(...day.split('-').map((n, i) => Number(n) - (i === 1 ? 1 : 0))) - 86_400_000).toISOString().slice(0, 10);
+// Shifts for payroll and invoices: one extra day on each side, since some clients count days in Central Time
+// (see timeZoneOf in clients.js). payWithHolidays keeps only the shifts on the period's days in the client's time zone.
+const fetchPayShifts = (fromDay, toDay) => fetchShifts(prevDay(fromDay), nextDay(toDay));
+// Shifts on the days from..to in Eastern Time, for counting open shifts in messages.
+const inEastern = (shifts, from, to) => shifts.filter((s) => { const d = dayKey(s.clockIn, BUSINESS_TZ); return d >= from && d <= to; });
 
 // Shifts that started between two YYYY-MM-DD days (Eastern Time), inclusive.
 async function fetchShifts(fromDay, toDay) {
@@ -161,24 +234,144 @@ function renderRequests(snap) {
   }));
 }
 
+// Trust Home Care is billed in USD; every other client is paid in pesos, so their rows show the PHP rate.
+const billedInUsd = (clientName) => /trust\s*home\s*care/i.test(clientName || '');
+const rateText = (job) => (billedInUsd(job.clientName)
+  ? (job.usdRate ? `${formatUsd(job.usdRate)}/hr` : '')
+  : (job.phpRate ? `${formatPhp(job.phpRate)}/hr` : ''));
+
+// One row per VA per client: a VA with two clients under the same email has two rows, both with that email.
 function renderVas() {
-  const rows = [...vas.values()].sort((a, b) => a.name.localeCompare(b.name));
-  $('vaRows').replaceChildren(...rows.map((va) => {
+  const rows = [...vas.values()].sort((a, b) => a.name.localeCompare(b.name)).flatMap(jobsOf);
+  $('vaRows').replaceChildren(...rows.map((job) => {
+    const va = vas.get(job.email);
     const self = va.email === me.email;
-    const edit = el('button', { textContent: 'Edit', disabled: self, title: self ? 'Another admin has to edit your own record' : '' });
-    edit.onclick = () => openVaEditor(va);
-    const toggle = el('button', { textContent: va.active ? 'Deactivate' : 'Reactivate', disabled: self });
-    toggle.onclick = () => setDoc(doc(db, 'allowed', va.email), pick({ ...va, active: !va.active })).catch(showError);
+    const locked = { disabled: self, title: self ? 'Another admin has to edit your own record' : '' };
     const who = el('div', {}, el('div', { textContent: va.name }), el('div', { className: 'muted', textContent: va.email }));
-    return el('tr', {}, cell(who), cell(va.clientName || ''), cell(va.position || ''),
-      numCell(va.usdRate ? formatUsd(va.usdRate) : ''),
-      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated'), cell(edit, ' ', toggle));
+    const cells = [cell(who), cell(job.clientName), cell(job.position), numCell(rateText(job)),
+      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : `Deactivated${va.endDate ? ` (last day ${fmtDay(va.endDate)})` : ''}`)];
+    if (!job.first) {
+      const edit = el('button', { textContent: 'Edit', ...locked });
+      edit.onclick = () => openJobEditor(va, job);
+      const remove = el('button', { className: 'danger', textContent: 'Remove', ...locked });
+      remove.onclick = () => removeJob(va, job);
+      return el('tr', { className: 'extra-client' }, ...cells, cell(edit, ' ', remove));
+    }
+    const edit = el('button', { textContent: 'Edit', ...locked });
+    edit.onclick = () => openVaEditor(va);
+    const add = el('button', { textContent: 'Add client', ...locked, title: self ? locked.title : 'Another client for this person, under the same email' });
+    add.onclick = () => openJobEditor(va, null);
+    const toggle = el('button', { textContent: va.active ? 'Deactivate' : 'Reactivate', disabled: self });
+    toggle.onclick = () => (va.active ? openEndDialog(va) : reactivate(va));
+    return el('tr', {}, ...cells, cell(edit, ' ', add, ' ', toggle));
   }));
+}
+
+// ---------- A VA's other clients (same email) ----------
+
+let jobVa = null; // the VA whose client is being added or edited
+let jobEditing = null; // the job being edited, or null when adding
+
+// job null = add a client: starts from the VA's first client's details so only what differs needs changing.
+function openJobEditor(va, job) {
+  jobVa = va;
+  jobEditing = job;
+  const from = job ?? jobsOf(va)[0];
+  $('jobDialogTitle').textContent = job ? 'Edit client for' : 'Add a client for';
+  $('jobDialogName').textContent = `${va.name} (${va.email})`;
+  $('jobClient').value = job ? job.clientName : '';
+  $('jobPosition').value = from.position;
+  $('jobPhp').value = from.phpRate || '';
+  $('jobUsd').value = from.usdRate || '';
+  $('jobStart').value = job ? job.startDate : '';
+  $('jobDialog').showModal();
+  $('jobClient').focus();
+}
+
+$('jobCancel').onclick = () => $('jobDialog').close();
+
+// Deactivating asks for the VA's last working day, so their last payslip and invoice still count the days up to it.
+let ending = null;
+function openEndDialog(va) {
+  ending = va;
+  $('endDialogName').textContent = va.name;
+  $('endDate').value = dayKey(new Date(), BUSINESS_TZ);
+  $('endDialog').showModal();
+}
+$('endCancel').onclick = () => $('endDialog').close();
+$('endForm').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!ending || !$('endDate').value) return;
+  try {
+    const b = writeBatch(db);
+    b.set(doc(db, 'allowed', ending.email), pick({ ...vas.get(ending.email), active: false }));
+    b.set(VA_EXTRAS_DOC(), { endDates: { [ending.email]: $('endDate').value } }, { merge: true });
+    await b.commit();
+    $('endDialog').close();
+  } catch (err) { showError(err); }
+};
+function reactivate(va) {
+  if (!confirm(`Reactivate ${va.name}? They can sign in again, and their last working day is cleared.`)) return;
+  const b = writeBatch(db);
+  b.set(doc(db, 'allowed', va.email), pick({ ...vas.get(va.email), active: true }));
+  b.set(VA_EXTRAS_DOC(), { endDates: { [va.email]: deleteField() } }, { merge: true });
+  b.commit().catch(showError);
+}
+// Still working on some day of from..to: active, or deactivated with a last day on or after from.
+const workedIn = (va, from) => Boolean(va) && (va.active !== false || (va.endDate && va.endDate >= from));
+
+$('jobForm').onsubmit = async (e) => {
+  e.preventDefault();
+  if ($('jobPhp').validity.badInput || $('jobUsd').validity.badInput) {
+    alert('Type each rate as a plain number, like 400 or 1000.50, without commas or ₱/$ signs.');
+    return;
+  }
+  const va = vas.get(jobVa.email);
+  if (!va) { $('jobDialog').close(); return; }
+  const clientName = $('jobClient').value.trim();
+  if (!clientName) { alert('Type the client for this job.'); return; }
+  const clash = jobsOf(va).find((j) => j.key !== jobEditing?.key && j.clientName.toLowerCase() === clientName.toLowerCase());
+  if (clash) { alert(`${va.name} already has ${clash.clientName}. Click Edit on that row instead.`); return; }
+  const fields = {
+    clientName,
+    position: $('jobPosition').value.trim(),
+    phpRate: round2(Number($('jobPhp').value) || 0),
+    usdRate: round3(Number($('jobUsd').value) || 0),
+    startDate: $('jobStart').value,
+  };
+  if (!(fields.phpRate > 0) && va.role === 'va'
+    && !confirm(`${va.name} has no PHP hourly rate for ${clientName}, so payslips for it will show ₱0.00. Save anyway?`)) return;
+  if (jobEditing && jobEditing.clientName !== clientName && !confirm(`Shifts already clocked for ${jobEditing.clientName} stay under that name `
+    + `and will count toward ${va.name}'s first client (${va.clientName || 'no client'}). Change the client to ${clientName} anyway?`)) return;
+  const record = jobEditing ? withJobChanges(va, jobEditing.key, fields)
+    : { ...va, extraClients: [...(va.extraClients ?? []), { id: newJobId(), ...fields }] };
+  try {
+    await setDoc(doc(db, 'allowed', va.email), pick(record));
+    $('jobDialog').close();
+  } catch (err) {
+    if (err.code === 'permission-denied') {
+      showError({ message: 'Not saved: the database rules do not allow a second client on the same email yet. The Firestore rule for "allowed" needs to accept the extraClients field.' });
+    } else showError(err);
+  }
+};
+
+async function removeJob(va, job) {
+  if (!confirm(`Remove ${job.clientName} from ${va.name}? Their first client (${va.clientName || 'no client'}) and existing shifts and payslips stay. `
+    + `Shifts already clocked for ${job.clientName} will count toward their first client.`)) return;
+  const extraClients = (va.extraClients ?? []).filter((x) => x.id !== job.extraId);
+  try {
+    await setDoc(doc(db, 'allowed', va.email), pick({ ...va, extraClients }));
+  } catch (err) { showError(err); }
 }
 
 $('addForm').onsubmit = async (e) => {
   e.preventDefault();
   const email = $('newEmail').value.trim().toLowerCase();
+  // Adding an email that is already listed would replace that person's record and wipe their client and rates.
+  if (vas.has(email)) {
+    alert(`${email} is already in Employee demographics (${vas.get(email).name}). To give them another client, click "Add client" on their row.`);
+    return;
+  }
   try {
     await setDoc(doc(db, 'allowed', email), { name: $('newName').value.trim(), role: $('newRole').value, active: true });
     e.target.reset();
@@ -252,6 +445,9 @@ $('vaForm').onsubmit = async (e) => {
     alert('Fill in all three bank details (bank, account name and account number), or leave all three as they were.');
     return;
   }
+  const sameAsOther = (vas.get(editingVa.email)?.extraClients ?? [])
+    .find((x) => $('vaClient').value.trim() && x.clientName.toLowerCase() === $('vaClient').value.trim().toLowerCase());
+  if (sameAsOther) { alert(`${sameAsOther.clientName} is already one of this person's other clients (its own row in the list). Pick a different client here.`); return; }
   const record = {
     name: $('vaName').value.trim(),
     role: $('vaRole').value,
@@ -262,9 +458,10 @@ $('vaForm').onsubmit = async (e) => {
     usdRate: round3(Number($('vaUsd').value) || 0),
     startDate: $('vaStart').value,
     authApp: $('vaAuthApp').checked,
+    extraClients: vas.get(editingVa.email)?.extraClients, // other clients are edited on their own rows; keep them
   };
   try {
-    await setDoc(doc(db, 'allowed', editingVa.email), record);
+    await setDoc(doc(db, 'allowed', editingVa.email), pick(record));
     const fullName = $('vaFullName').value.trim();
     if (editingProfile && fullName && fullName !== editingProfile.fullName) {
       await updateDoc(doc(db, 'profiles', editingVa.email), { fullName });
@@ -297,7 +494,7 @@ $('bankXlsxBtn').onclick = async () => {
     const rows = [['Name', 'Email', 'Client', 'Position', 'Role', 'Status', 'Bank', 'Account name', 'Account number']];
     people.forEach((va, i) => {
       const b = banks[i];
-      rows.push([va.name, va.email, va.clientName || '', va.position || '', va.role === 'admin' ? 'Admin' : 'VA',
+      rows.push([va.name, va.email, jobsOf(va).map((j) => j.clientName).filter(Boolean).join(', '), jobsOf(va).map((j) => j.position).filter(Boolean).join(', '), va.role === 'admin' ? 'Admin' : 'VA',
         va.active ? 'Active' : 'Deactivated', b?.bankName ?? 'No bank details yet', b?.accountName ?? '', String(b?.accountNumber ?? '')]);
     });
     const XLSX = await loadXlsx();
@@ -330,17 +527,31 @@ function lastFirst(name = '') {
 let nowList = [];
 let nowSort = { key: 'name', dir: 1 };
 
+// Every client a VA works for: their record's clients (see clients.js), plus the client on any other active record
+// with the same name (from before one email could have several clients, a VA had one record per client).
+const sameName = (a = '', b = '') => a.trim().toLowerCase() === b.trim().toLowerCase();
+function clientsOf(email) {
+  const va = vas.get(email);
+  if (!va) return [];
+  const others = [...vas.values()].filter((v) => v.email !== email && v.active && sameName(v.name, va.name));
+  return [...new Set([va, ...others].flatMap(jobsOf).map((j) => j.clientName).filter(Boolean))];
+}
+
 function renderNow() {
+  const list = nowList.map((r) => ({
+    ...r, name: lastFirst(vas.get(r.email)?.name ?? r.savedName), client: clientsOf(r.email).join(', '),
+  }));
   const by = {
     name: (a, b) => a.name.localeCompare(b.name),
+    client: (a, b) => a.client.localeCompare(b.client) || a.name.localeCompare(b.name),
     since: (a, b) => a.since - b.since,
     length: (a, b) => b.since - a.since, // clocked in earlier = longer so far
   }[nowSort.key];
-  const rows = [...nowList].sort((a, b) => by(a, b) * nowSort.dir);
+  const rows = list.sort((a, b) => by(a, b) * nowSort.dir);
   $('nowRows').replaceChildren(...rows.map((r) => {
     const timer = el('span', { textContent: formatDuration(Date.now() - r.since) });
     timer.dataset.since = r.since.getTime();
-    return el('tr', {}, cell(r.name), cell(fmt(r.since)), cell(timer));
+    return el('tr', {}, cell(r.name), cell(r.client), cell(fmt(r.since)), cell(timer));
   }));
   show('nowEmpty', rows.length === 0);
   document.querySelectorAll('#nowHead button.sort').forEach((b) => {
@@ -360,9 +571,25 @@ document.querySelectorAll('#nowHead button.sort').forEach((b) => {
 let tsShifts = [];
 let tsSort = { key: 'clockIn', dir: 1 };
 
+// Client dropdown: every client in Employee demographics, plus any client on the shifts loaded (e.g. a VA who has since moved).
+function fillTsClients() {
+  const current = $('tsClient').value;
+  const clients = [...new Set([...allClients(), ...tsShifts.map((s) => s.client)].filter(Boolean))].sort();
+  $('tsClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }),
+    ...clients.map((c) => el('option', { value: c, textContent: c })));
+  if (clients.includes(current)) $('tsClient').value = current;
+}
+
+// A shift belongs to the client the VA worked for when they clocked in.
+const matchesClient = (s) => !$('tsClient').value || countsFor(s, $('tsClient').value);
+
 // The filtered, sorted shifts currently on screen; the CSV and PDF use exactly these.
-const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
-const totalsOf = (shifts) => summarize(shifts).map((r) => ({ ...r, clientName: vas.get(r.email)?.clientName || '' }));
+const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesClient(s) && matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
+// Totals: one row per VA per client, so a VA with two clients gets a row for each.
+const totalsOf = (shifts) => summarize(shifts, (s) => (sharesShifts(vas.get(s.email)) && $('tsClient').value
+  ? jobForClient(vas.get(s.email), $('tsClient').value)?.key : jobOfShift(s)?.key) ?? s.email)
+  .map((r) => ({ ...r, clientName: jobByKey(r.key)?.clientName ?? vas.get(r.email)?.clientName ?? '' }))
+  .sort((a, b) => a.name.localeCompare(b.name) || a.clientName.localeCompare(b.clientName));
 
 let tsLeave = [];
 
@@ -373,6 +600,7 @@ async function runTimesheet() {
     getDocs(query(collection(db, 'leaveRequests'), where('status', '==', 'approved'))),
   ]);
   tsShifts = shifts;
+  fillTsClients();
   tsLeave = leave.docs.map((d) => d.data())
     .filter((r) => periodsOverlap({ start: from, end: to }, { start: r.startDay, end: r.endDay }))
     .sort((a, b) => a.startDay.localeCompare(b.startDay));
@@ -388,16 +616,18 @@ function renderTimesheet() {
     edit.onclick = () => openShiftEditor(s);
     const del = el('button', { className: 'danger', textContent: 'Delete' });
     del.onclick = () => deleteShift(s);
-    return el('tr', {}, cell(s.name), cell(fmt(s.clockIn)),
+    return el('tr', {}, cell(s.name), cell(s.client), cell(fmt(s.clockIn)),
       cell(s.clockOut ? fmt(s.clockOut) : 'Open'), cell(s.clockOut ? formatHM(s.clockOut - s.clockIn) : ''),
       cell(s.clockOut ? formatHM(paidMs(s)) : '', s.otHours ? el('span', { className: 'muted', textContent: ` incl. ${s.otHours} h OT` }) : null),
       cell(edit, ' ', del, s.edited ? el('span', { className: 'muted', textContent: ' edited' }) : null));
   }));
-  for (const b of document.querySelectorAll('button.sort')) {
+  for (const b of document.querySelectorAll('[data-panel="timesheets"] button.sort')) {
     b.closest('th').setAttribute('aria-sort', b.dataset.sort !== tsSort.key ? 'none' : tsSort.dir === 1 ? 'ascending' : 'descending');
   }
   show('tsEmpty', tsShifts.length > 0 && shown.length === 0);
-  const leave = tsLeave.filter((r) => matchesName(r, $('tsFilter').value));
+  const client = $('tsClient').value;
+  const leave = tsLeave.filter((r) => matchesName(r, $('tsFilter').value)
+    && (!client || (r.clientName || vas.get(r.email)?.clientName) === client));
   show('tsLeaveEmpty', leave.length === 0);
   $('tsLeaveRows').replaceChildren(...leave.map((r) => el('tr', {}, cell(r.name),
     cell(r.startDay === r.endDay ? fmtDay(r.startDay) : `${fmtDay(r.startDay)} to ${fmtDay(r.endDay)}`),
@@ -405,13 +635,18 @@ function renderTimesheet() {
   $('csvBtn').disabled = $('tsPrintBtn').disabled = $('xlsxBtn').disabled = shown.length === 0;
 }
 
-for (const b of document.querySelectorAll('button.sort')) {
+for (const b of document.querySelectorAll('[data-panel="timesheets"] button.sort')) {
   b.onclick = () => {
     tsSort = { key: b.dataset.sort, dir: tsSort.key === b.dataset.sort ? -tsSort.dir : 1 };
     renderTimesheet();
   };
 }
 $('tsFilter').oninput = () => renderTimesheet();
+$('tsClient').onchange = () => {
+  if (!followsPayPeriod('ts')) { renderTimesheet(); return; }
+  setPeriod('ts', lastKind.ts);
+  runTimesheet().catch(showError);
+};
 
 async function deleteShift(shift) {
   const when = `${shift.name}, ${fmt(shift.clockIn)}`;
@@ -433,13 +668,13 @@ $('tsForm').onsubmit = (e) => { e.preventDefault(); runTimesheet().catch(showErr
 
 // Downloads cover exactly the filtered, sorted rows on screen (e.g. one VA when filtered by name).
 const exportName = (ext) => {
-  const who = $('tsFilter').value.trim().replace(/[^a-z0-9]+/gi, '-').toLowerCase();
+  const who = [$('tsClient').value, $('tsFilter').value.trim()].filter(Boolean).join(' ').replace(/[^a-z0-9]+/gi, '-').toLowerCase();
   return `cloversva-hours_${$('tsFrom').value}_to_${$('tsTo').value}${who ? `_${who}` : ''}.${ext}`;
 };
 
 $('csvBtn').onclick = () => {
   const shown = shownShifts();
-  downloadText(exportName('csv'), `${rowsToCsv(totalsRows(summarize(shown)))}\r\n\r\n${rowsToCsv(shiftRows(shown, fmt))}`);
+  downloadText(exportName('csv'), `${rowsToCsv(totalsRows(totalsOf(shown)))}\r\n\r\n${rowsToCsv(shiftRows(shown, fmt))}`);
 };
 
 $('xlsxBtn').onclick = async () => {
@@ -447,7 +682,7 @@ $('xlsxBtn').onclick = async () => {
   try {
     const XLSX = await loadXlsx();
     const book = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(totalsRows(summarize(shown))), 'Totals');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(totalsRows(totalsOf(shown))), 'Totals');
     XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet(shiftRows(shown, fmt)), 'Shifts');
     XLSX.writeFile(book, exportName('xlsx'));
   } catch (err) { showError(err); }
@@ -460,18 +695,19 @@ $('tsPrintBtn').onclick = () => {
 
 // ---------- Add a shift by hand ----------
 
+// One choice per VA per client, so the shift is saved under the right client.
 function fillAddShiftVas() {
   const current = $('addShiftVa').value;
-  const list = [...vas.values()].filter((v) => v.active).sort((a, b) => a.name.localeCompare(b.name));
+  const list = allJobs().filter((j) => j.active).sort((a, b) => a.name.localeCompare(b.name) || (b.first - a.first));
   $('addShiftVa').replaceChildren(el('option', { value: '', textContent: 'Choose a VA' }),
-    ...list.map((v) => el('option', { value: v.email, textContent: `${v.name}${v.clientName ? ` (${v.clientName})` : ''}` })));
-  if (vas.has(current)) $('addShiftVa').value = current;
+    ...list.map((j) => el('option', { value: j.key, textContent: `${j.name}${j.clientName ? ` (${j.clientName})` : ''}` })));
+  if (list.some((j) => j.key === current)) $('addShiftVa').value = current;
 }
 
 // Saved like a normal clock-in, plus an entry in the shift's change history saying who added it and why.
 $('addShiftForm').onsubmit = async (e) => {
   e.preventDefault();
-  const va = vas.get($('addShiftVa').value);
+  const va = jobByKey($('addShiftVa').value);
   if (!va) { alert('Choose a VA first.'); return; }
   const clockIn = fromDateTimeInput($('addShiftIn').value);
   const clockOut = fromDateTimeInput($('addShiftOut').value);
@@ -517,6 +753,11 @@ async function openShiftEditor(shift) {
   $('editName').textContent = shift.name;
   $('editIn').value = toDateTimeInput(shift.clockIn);
   $('editOut').value = shift.clockOut ? toDateTimeInput(shift.clockOut) : '';
+  // The VA's clients (Employee demographics), plus the one saved on the shift if they no longer have it.
+  const clients = [...new Set([shift.client, ...jobsOf(vas.get(shift.email)).map((j) => j.clientName)].filter(Boolean))];
+  $('editClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
+  $('editClient').value = shift.client;
+  show('editClientLabel', clients.length > 1 && !sharesShifts(vas.get(shift.email))); // shared shifts count for every client
   $('editReason').value = '';
   $('editHistory').replaceChildren(el('li', { textContent: 'Loading...' }));
   $('editDialog').showModal();
@@ -542,11 +783,15 @@ $('editForm').onsubmit = async (e) => {
   const entryRef = doc(db, 'entries', editingShift.id);
   const editRef = doc(collection(db, 'entries', editingShift.id, 'edits'));
   const b = writeBatch(db);
-  b.update(entryRef, { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut), lastEditId: editRef.id });
+  // Moving a shift to another of the VA's clients changes which client's payslip and invoice it counts toward.
+  const client = $('editClient').value || editingShift.client;
+  const clientChanged = client !== editingShift.client;
+  b.update(entryRef, { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut), lastEditId: editRef.id,
+    ...(clientChanged ? { client } : {}) });
   b.set(editRef, {
     by: me.email,
     at: serverTimestamp(),
-    reason: $('editReason').value.trim(),
+    reason: clientChanged ? `${$('editReason').value.trim()} (client: ${editingShift.client || 'none'} to ${client})` : $('editReason').value.trim(),
     before: { clockIn: Timestamp.fromDate(editingShift.clockIn), clockOut: editingShift.clockOut ? Timestamp.fromDate(editingShift.clockOut) : null },
     after: { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut) },
   });
@@ -560,17 +805,77 @@ $('editForm').onsubmit = async (e) => {
 
 // ---------- Payroll ----------
 
-const slipId = (periodStart, email) => `${periodStart}_${email}`;
+// One payslip per VA per client per period. key: the job key (the email for a VA's first client, see clients.js).
+const slipId = (periodStart, key) => `${periodStart}_${key}`;
+const slipRef = (slip) => doc(db, 'payslips', slipId(slip.periodStart, slipKey(slip)));
+// A VA's full name from their personal information (for file names), or the name on their record.
+const fullNames = new Map();
+async function fullNameOf(email) {
+  if (!fullNames.has(email)) {
+    const snap = await getDoc(doc(db, 'profiles', email)).catch(() => null);
+    fullNames.set(email, snap?.data()?.fullName || vas.get(email)?.name || '');
+  }
+  return fullNames.get(email);
+}
+const startDateOf = (slip) => jobByKey(slipKey(slip))?.startDate ?? vas.get(slip.email)?.startDate ?? '';
+// US holidays (Announcements > Holidays, country US) that fall on a weekday in a period, as [{ day, name }].
+async function usWeekdayHolidays(from, to) {
+  const snap = await getDocs(collection(db, 'holidays'));
+  return snap.docs.map((d) => d.data())
+    .filter((h) => h.country === 'US' && h.day >= from && h.day <= to && ![0, 6].includes(new Date(`${h.day}T12:00:00Z`).getUTCDay()));
+}
+
+// Pay for a payslip with weekday US holidays paid: a US holiday the VA did not clock in on counts as a full shift
+// (their hours in a full shift for that client, usually 8). Days before their start date are not paid. A holiday they
+// worked is paid for the hours worked, like any other day. Holiday days are saved with holiday: name, for the payslip.
+// Shifts are counted on their day in tz, and only days from..to are kept.
+// For a deactivated VA, nothing after their last working day counts.
+function payWithHolidays(allShifts, rate, job, allHolidays, { tz, from, to }) {
+  const last = job?.endDate && job.active === false ? job.endDate : to;
+  const holidays = allHolidays.filter((h) => h.day <= last && !(job?.noHolidayPay ?? []).includes(h.day));
+  const shifts = allShifts.filter((s) => { const d = dayKey(s.clockIn, tz); return d >= from && d <= to && d <= last; });
+  const pay = payFor(shifts, rate, tz);
+  const worked = new Set(pay.days.map((d) => d.day));
+  const extra = holidays.filter((h) => !worked.has(h.day) && !(job?.startDate && h.day < job.startDate))
+    .map((h) => ({ day: h.day, hours: job?.dayHours ?? 8, holiday: h.name }));
+  if (!extra.length) return pay;
+  const days = [...pay.days, ...extra].sort((a, b) => a.day.localeCompare(b.day));
+  const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
+  return { hours, amount: round2(hours * rate), days };
+}
+const endDateOf = (slip) => (vas.get(slip.email)?.active === false ? vas.get(slip.email)?.endDate ?? '' : '');
+const lateHoursOf = (slip) => jobByKey(slipKey(slip))?.lateHours ?? 8; // fewer hours than this on a weekday = late log-in tag
+
+// Saves new rates on the VAs' records. changes: [[job key, {phpRate}], ...]; several jobs of one VA become one write.
+function saveJobRates(b, changes) {
+  const records = new Map();
+  for (const [key, fields] of changes) {
+    const email = emailOfKey(key);
+    const va = records.get(email) ?? vas.get(email);
+    if (va && jobByKey(key)) records.set(email, withJobChanges(va, key, fields));
+  }
+  for (const [email, record] of records) b.set(doc(db, 'allowed', email), pick(record));
+}
+// Added to every payslip write. Only the fields the database rules allow on a payslip are saved: the time zone is worked
+// out from the client (timeZoneOf) and the signature is read from settings, so neither is stored on the payslip.
 const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp() });
+const slipFields = ({ signature, timeZone, ...rest }) => rest; // drops fields an earlier version added
 
 let paySlips = [];
+let otherSlips = []; // payslips with other dates that share days with the period picked (e.g. made before a client's pay dates changed)
 let payBanks = new Map();
 
 async function loadPayroll() {
   const from = $('payFrom').value; const to = $('payTo').value;
-  const snap = await getDocs(query(collection(db, 'payslips'), where('periodStart', '==', from)));
-  paySlips = snap.docs.map((d) => d.data()).filter((s) => s.periodEnd === to).sort((a, b) => a.name.localeCompare(b.name));
-  payBanks = new Map(await Promise.all(paySlips.map(async (s) => {
+  // Any payslip starting up to 31 days before the period, so ones with other dates that overlap it are found too.
+  const [y, m, d] = from.split('-').map(Number);
+  const earliest = dayKey(new Date(y, m - 1, d - 31));
+  const snap = await getDocs(query(collection(db, 'payslips'), where('periodStart', '>=', earliest), where('periodStart', '<=', to)));
+  const byName = (a, b) => a.name.localeCompare(b.name) || (a.clientName ?? '').localeCompare(b.clientName ?? '');
+  const all = snap.docs.map((x) => x.data());
+  paySlips = all.filter((s) => s.periodStart === from && s.periodEnd === to).sort(byName);
+  otherSlips = all.filter((s) => !(s.periodStart === from && s.periodEnd === to) && s.periodEnd >= from).sort(byName);
+  payBanks = new Map(await Promise.all([...paySlips, ...otherSlips].map(async (s) => {
     const b = await getDoc(doc(db, 'bank', s.email));
     return [s.email, b.exists() ? b.data() : null];
   })));
@@ -585,7 +890,14 @@ function renderPayroll() {
   $('payEmpty').textContent = client && paySlips.length ? `No payslips for ${client} in this period.` : 'No payslips for this period yet.';
   const total = round2(slips.reduce((sum, s) => sum + s.amount, 0));
   $('payTotal').textContent = slips.length ? `Total${client ? ` for ${client}` : ''}: ${formatPhp(total)}` : '';
-  $('payRows').replaceChildren(...slips.flatMap((s) => payrollRow(s, payBanks.get(s.email))));
+  // Payslips with other dates that overlap this period are listed underneath, so a wrong one can be found and deleted.
+  // The buttons at the top (create, recount, rates, mark all paid) never touch them.
+  const others = client ? otherSlips.filter((s) => s.clientName === client) : otherSlips;
+  $('payRows').replaceChildren(...slips.flatMap((s) => payrollRow(s, payBanks.get(s.email))),
+    ...(others.length ? [el('tr', { className: 'pay-other-head' }, el('td', { colSpan: 7 },
+      el('strong', { textContent: 'Other payslips with overlapping dates' }),
+      el('div', { className: 'muted', textContent: 'Made for different dates (for example, before a client\'s pay dates changed). Delete any that are wrong, then click Create payslips.' })))] : []),
+    ...others.flatMap((s) => payrollRow(s, payBanks.get(s.email))));
   // Show the rate the pending payslips share, so the box starts from what is in use.
   const rates = [...new Set(slips.filter((s) => s.status === 'pending').map((s) => s.phpRate))];
   if (document.activeElement !== $('payRate')) $('payRate').value = rates.length === 1 ? rates[0] : '';
@@ -605,11 +917,8 @@ $('payRateForm').onsubmit = async (e) => {
   button.disabled = true;
   try {
     const b = writeBatch(db);
-    for (const slip of pending) {
-      b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
-      const va = vas.get(slip.email);
-      if (va) b.set(doc(db, 'allowed', va.email), pick({ ...va, phpRate: rate }));
-    }
+    for (const slip of pending) b.set(slipRef(slip), { ...slipFields(slip), phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
+    saveJobRates(b, pending.map((slip) => [slipKey(slip), { phpRate: rate }]));
     await b.commit();
     await loadPayroll();
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -627,13 +936,13 @@ $('payFxForm').onsubmit = async (e) => {
   const client = $('payClient').value;
   const pending = paySlips.filter((s) => s.status === 'pending' && (!client || s.clientName === client));
   if (!pending.length) { alert('There are no pending payslips to update. Create payslips first, or pick another period.'); return; }
-  const usdOf = (email) => Number(vas.get(email)?.usdRate) || 0;
-  const withUsd = pending.filter((s) => usdOf(s.email) > 0);
-  const noUsd = pending.filter((s) => !(usdOf(s.email) > 0)).map((s) => s.name);
+  const usdOf = (slip) => jobByKey(slipKey(slip))?.usdRate || 0; // the rate for that payslip's client
+  const withUsd = pending.filter((s) => usdOf(s) > 0);
+  const noUsd = pending.filter((s) => !(usdOf(s) > 0)).map((s) => s.name);
   if (!withUsd.length) { alert('None of these VAs has a USD/hr rate yet. Set it under Employee demographics > Edit first.'); return; }
   const lines = withUsd.map((s) => {
-    const usd = usdOf(s.email);
-    return `${s.name}: ${formatUsd(usd)} × ${fx} = ${formatPhp(round2(usd * fx))}/hr`;
+    const usd = usdOf(s);
+    return `${s.name}${s.clientName ? ` (${s.clientName})` : ''}: ${formatUsd(usd)} × ${fx} = ${formatPhp(round2(usd * fx))}/hr`;
   });
   if (!confirm(`Set each VA's PHP rate from their USD/hr (Employee demographics) × ${fx}?\n\n${lines.join('\n')}`
     + (noUsd.length ? `\n\nNot changed (no USD/hr rate): ${noUsd.join(', ')}` : '')
@@ -642,12 +951,9 @@ $('payFxForm').onsubmit = async (e) => {
   button.disabled = true;
   try {
     const b = writeBatch(db);
-    for (const slip of withUsd) {
-      const va = vas.get(slip.email);
-      const rate = round2(usdOf(slip.email) * fx);
-      b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
-      if (va) b.set(doc(db, 'allowed', va.email), pick({ ...va, phpRate: rate }));
-    }
+    const rateOf = (slip) => round2(usdOf(slip) * fx);
+    for (const slip of withUsd) b.set(slipRef(slip), { ...slipFields(slip), phpRate: rateOf(slip), amount: round2(slip.hours * rateOf(slip)), ...stamp() });
+    saveJobRates(b, withUsd.map((slip) => [slipKey(slip), { phpRate: rateOf(slip) }]));
     await b.commit();
     try { localStorage.setItem(FX_KEY, String(fx)); } catch { /* not saved: fine */ }
     await loadPayroll();
@@ -666,16 +972,16 @@ function payrollRow(slip, bank) {
   const remove = btn('Delete', { className: 'danger', hidden: !pending });
   remove.onclick = async () => {
     if (!confirm(`Delete ${slip.name}'s pending payslip for ${fmtDay(slip.periodStart)} to ${fmtDay(slip.periodEnd)}?`)) return;
-    try { await deleteDoc(doc(db, 'payslips', slipId(slip.periodStart, slip.email))); await loadPayroll(); } catch (err) { showError(err); }
+    try { await deleteDoc(slipRef(slip)); await loadPayroll(); } catch (err) { showError(err); }
   };
   // The PDF tags leave, absence and holiday days. The tab is opened first so pop-up blockers allow it.
   const withLeaves = async (make) => {
     const w = window.open('', '_blank');
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    openDocument(make({ ...info, startDate: vas.get(slip.email)?.startDate ?? '' }), w);
+    openDocument(await make({ ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) }), w);
   };
   const pdf = btn('VA payslip', { title: "The VA's payslip at their PHP pay rate, as a PDF" });
-  pdf.onclick = () => withLeaves((leaves) => payslipHtml({ ...slip, paidAt: asDate(slip.paidAt) }, bank, signatureUrl, leaves));
+  pdf.onclick = () => withLeaves(async (leaves) => payslipHtml({ ...slip, fullName: await fullNameOf(slip.email), paidAt: asDate(slip.paidAt) }, bank, signatureUrl, leaves));
 
   const status = el('span', { className: `pill ${slip.status}`, textContent: pending ? 'Pending' : `Paid ${fmtDay(dayKey(slip.paidAt.toDate(), BUSINESS_TZ))}` });
 
@@ -690,10 +996,21 @@ function payrollRow(slip, bank) {
   const loadDays = async () => {
     daysLoaded = true;
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    const { list, absent } = payslipDays(slip, { ...info, startDate: vas.get(slip.email)?.startDate ?? '' });
+    const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) });
+    // On a pending payslip, a paid US holiday can be taken off (e.g. it was not their shift), and put back.
+    const skipped = vas.get(slip.email)?.noHolidayPay ?? [];
+    const usHoliday = new Map(info.holidays.filter((h) => h.country === 'US').map((h) => [h.day, h.name]));
+    const holidayButton = (x) => {
+      if (!pending) return [];
+      if (x.paidHoliday) return [' ', btn("Don't pay this holiday", { onclick: () => setHolidayPay(slip, x.day, false) })];
+      if (skipped.includes(x.day) && usHoliday.has(x.day) && !x.hours) {
+        return [' ', btn('Pay this holiday', { onclick: () => setHolidayPay(slip, x.day, true, usHoliday.get(x.day)) })];
+      }
+      return [];
+    };
     const items = list.map((x) => el('li', { className: x.kind ?? '' },
       `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
-      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : [])));
+      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : []), ...holidayButton(x)));
     dayBox.replaceChildren(
       ...(slip.days?.length ? [] : [el('p', { className: 'muted', textContent: 'No daily breakdown saved for this payslip. Click "Recount hours" at the top to add it.' })]),
       ...(items.length ? [el('ul', {}, ...items)] : []),
@@ -708,29 +1025,66 @@ function payrollRow(slip, bank) {
 
   // Everything for one payslip on one line: who, the numbers, the status, then the buttons.
   const who = el('div', { className: 'pay-who' }, el('strong', { textContent: slip.name }),
-    el('span', { className: 'muted', textContent: slip.clientName || 'No client' }));
+    el('span', { className: 'muted', textContent: slip.clientName || 'No client' }),
+    ...(slip.periodStart !== $('payFrom').value || slip.periodEnd !== $('payTo').value
+      ? [el('span', { className: 'muted', textContent: `${fmtDay(slip.periodStart)} to ${fmtDay(slip.periodEnd)}` })] : []));
   const buttons = el('div', { className: 'pay-buttons' }, paid, details, pdf, remove);
-  const payUsd = vas.get(slip.email)?.usdRate;
+  const payUsd = jobByKey(slipKey(slip))?.usdRate;
   const row = el('tr', { className: 'pay-main' }, cell(who), numCell(slip.hours.toFixed(2)),
     numCell(payUsd ? formatUsd(payUsd) : '-'), numCell(formatPhp(slip.phpRate)), numCell(formatPhp(slip.amount)), cell(status), cell(buttons));
   return [row, detailsRow];
 }
 
+// Takes a paid US holiday off a pending payslip (pay = false) or puts it back. The day is remembered on the VA's record,
+// so "Recount hours" and client invoices leave it out too.
+async function setHolidayPay(slip, day, pay, name = '') {
+  const va = vas.get(slip.email);
+  if (!va) return;
+  if (!confirm(pay ? `Pay ${slip.name} for the US holiday on ${fmtDay(day)} (${name})? It is billed to the client too.`
+    : `Remove the paid US holiday on ${fmtDay(day)} from ${slip.name}'s payslip? It won't be billed to the client either.`)) return;
+  const job = jobByKey(slipKey(slip));
+  const days = pay
+    ? [...(slip.days ?? []).filter((d) => d.day !== day), { day, hours: job?.dayHours ?? 8, holiday: name }].sort((a, b) => a.day.localeCompare(b.day))
+    : (slip.days ?? []).filter((d) => !(d.day === day && d.holiday));
+  const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
+  const skipped = new Set(va.noHolidayPay ?? []);
+  if (pay) skipped.delete(day); else skipped.add(day);
+  // Saved one after the other, so a refusal from the database rules says which part was refused.
+  try {
+    await setDoc(VA_EXTRAS_DOC(), { noHolidayPay: { [va.email]: [...skipped].sort() } }, { merge: true });
+  } catch (err) {
+    alert('Not saved: the database rules do not let admins save settings/vaExtras. Send your developer this message.');
+    console.warn(err); return;
+  }
+  try {
+    await setDoc(slipRef(slip), { ...slipFields(slip), days, hours, amount: round2(hours * (slip.phpRate || 0)), ...stamp() });
+  } catch (err) {
+    alert('The holiday choice was saved, but the payslip was not updated: the database rules refused the payslip. '
+      + 'Send your developer this message.');
+    console.warn(err);
+  }
+  await loadPayroll().catch(showError);
+}
+
 async function saveSlip(slip) {
   try {
-    await setDoc(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, ...stamp() });
+    await setDoc(slipRef(slip), { ...slipFields(slip), ...stamp() });
     await loadPayroll();
   } catch (err) { showError(err); }
 }
 
-// Payroll only works in whole pay periods, picked from a list, so payslips can't overlap.
+// Payroll only works in whole pay periods, picked from a list, so payslips can't overlap. The list follows the pay
+// schedule of the client picked (SOS Care Now is twice a month, for example); with all clients, the company's cycle.
+const paySchedule = () => payScheduleOf($('payClient').value, payAnchor);
 function fillPayPeriods() {
-  const periods = payPeriods(payAnchor, calendarToday(BUSINESS_TZ));
+  const before = $('payPeriod').value;
+  const periods = schedulePeriods(paySchedule(), calendarToday(BUSINESS_TZ));
   $('payPeriod').replaceChildren(...periods.map((p, i) => el('option', {
     value: `${p.start}|${p.end}`,
     textContent: `${fmtDay(p.start)} to ${fmtDay(p.end)}${i === 0 ? ' (still running)' : i === 1 ? ' (just ended)' : ''}`,
   })));
   $('payPeriod').selectedIndex = 1;
+  if (periods.some((p) => `${p.start}|${p.end}` === before)) $('payPeriod').value = before;
   choosePayPeriod();
 }
 
@@ -740,7 +1094,7 @@ function choosePayPeriod() {
 }
 
 $('payPeriod').onchange = choosePayPeriod;
-$('payClient').onchange = renderPayroll;
+$('payClient').onchange = fillPayPeriods;
 $('payForm').onsubmit = (e) => e.preventDefault();
 
 $('payCreateBtn').onclick = async () => {
@@ -748,33 +1102,45 @@ $('payCreateBtn').onclick = async () => {
   if (to >= dayKey(new Date(), BUSINESS_TZ)
     && !confirm('This pay period has not ended yet, so later shifts would be missing. Create payslips anyway? (You can use "Recount hours" later.)')) return;
   try {
-    const shifts = await fetchShifts(from, to);
-    // One payslip per VA per period: skip anyone who already has a payslip covering any of these days.
+    const [shifts, holidays] = await Promise.all([fetchPayShifts(from, to), usWeekdayHolidays(from, to)]);
+    // One payslip per VA per client per period: a VA with two clients gets one for each, at that client's PHP rate.
+    // Skip only those that already have a payslip for this exact period. Payslips with other dates are not checked:
+    // VAs often have two or more clients paid on different dates, so their payslips' dates overlap on purpose.
     const all = (await getDocs(collection(db, 'payslips'))).docs.map((d) => d.data());
     const period = { start: from, end: to };
-    const have = new Set(all.filter((x) => x.periodStart === from).map((x) => x.email));
-    const overlapping = new Set(all.filter((x) => x.periodStart !== from && periodsOverlap(period, { start: x.periodStart, end: x.periodEnd })).map((x) => x.email));
-    const byEmail = new Map();
-    for (const s of shifts) byEmail.set(s.email, [...(byEmail.get(s.email) ?? []), s]);
-    const openCount = shifts.filter((s) => !s.clockOut).length;
+    const have = new Set(all.filter((x) => x.periodStart === from).map(slipKey));
+    const byJob = new Map();
+    const otherSchedule = new Set(); // VAs whose client is paid on different dates: their payslips are made from that client's list
+    for (const s of shifts) {
+      for (const job of jobsForShift(vas.get(s.email), s.client)) byJob.set(job.key, [...(byJob.get(job.key) ?? []), s]);
+    }
+    // A weekday US holiday is paid even with no clock-in, so active VAs on this pay schedule with no shifts at all
+    // still get a payslip for the holiday.
+    if (holidays.length) {
+      for (const job of allJobs()) {
+        if (workedIn(job, from) && job.clientName && !byJob.has(job.key) && isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) byJob.set(job.key, []);
+      }
+    }
+    const openCount = inEastern(shifts, from, to).filter((s) => !s.clockOut).length;
     const b = writeBatch(db);
     let made = 0;
-    for (const [email, theirs] of byEmail) {
-      const va = vas.get(email);
-      if (!va || have.has(email) || overlapping.has(email)) continue;
-      const { hours, amount, days } = payFor(theirs, va.phpRate || 0);
+    for (const [key, theirs] of byJob) {
+      const job = jobByKey(key);
+      if (!job || have.has(key)) continue;
+      if (!isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) { otherSchedule.add(job.clientName || 'No client'); continue; }
+      const timeZone = timeZoneOf(job.clientName);
+      const { hours, amount, days } = payWithHolidays(theirs, job.phpRate, job, holidays, { tz: timeZone, from, to });
       if (hours === 0) continue;
-      b.set(doc(db, 'payslips', slipId(from, email)), {
-        email, name: va.name, clientName: va.clientName || '', position: va.position || '',
-        periodStart: from, periodEnd: to, hours, phpRate: va.phpRate || 0, amount, days, status: 'pending', ...stamp(),
+      b.set(doc(db, 'payslips', slipId(from, key)), {
+        email: job.email, ...(job.first ? {} : { key }), name: job.name, clientName: job.clientName, position: job.position,
+        periodStart: from, periodEnd: to, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
       });
       made += 1;
     }
     if (made) await b.commit();
     await loadPayroll();
-    const skipped = [...overlapping].map((e) => vas.get(e)?.name ?? e);
     alert(`${made} payslip${made === 1 ? '' : 's'} created.`
-      + (skipped.length ? ` Skipped ${skipped.join(', ')}: they already have a payslip covering some of these days.` : '')
+      + (otherSchedule.size ? ` Not made for ${[...otherSchedule].join(', ')}: this is not one of their pay periods. Pick that client under Client to see theirs.` : '')
       + (openCount ? ` ${openCount} shift(s) in this period are still open and were not counted; close them, then use "Recount hours".` : ''));
   } catch (err) { showError(err); }
 };
@@ -785,22 +1151,24 @@ $('payZipBtn').onclick = async () => {
   const client = $('payClient').value;
   const slips = client ? paySlips.filter((s) => s.clientName === client) : paySlips;
   if (!slips.length) { alert('There are no payslips in this period to download. Create payslips first.'); return; }
-  const noUsd = slips.filter((s) => !clientRateOf(s.email)).map((s) => s.name);
+  const noUsd = slips.filter((s) => !clientRateOf(slipKey(s))).map((s) => s.name);
   if (noUsd.length === slips.length) { alert('None of these VAs has a USD rate yet. Set them under Client invoices > VA rates first.'); return; }
   const button = $('payZipBtn');
   const label = button.textContent;
   button.disabled = true;
   try {
-    const period = `${$('payFrom').value} to ${$('payTo').value}`;
+    const range = rangeText($('payFrom').value, $('payTo').value);
     const docs = [];
     for (const slip of slips) {
-      const usdRate = clientRateOf(slip.email);
+      const usdRate = clientRateOf(slipKey(slip));
       if (!usdRate) continue;
-      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: vas.get(slip.email)?.startDate ?? '' };
-      docs.push({ path: `${safeFileName(slip.clientName || 'No client')}/${safeFileName(slip.name)} - client copy ${period}.pdf`,
-        html: clientPayrollHtml(slip, usdRate, signatureUrl, info) });
+      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) };
+      // e.g. "Trust Home Care Inc/Diana Antonio Jaime - Trust Home Care Inc Copy - Dec 3 to Dec 16, 2026.pdf"
+      const named = { ...slip, fullName: await fullNameOf(slip.email) };
+      docs.push({ path: `${safeFileName((slip.clientName || 'No client').replace(/\.+$/, ''))}/${copyFileName(named)}.pdf`,
+        html: clientPayrollHtml(named, usdRate, signatureUrl, info) });
     }
-    await downloadPdfZip(`Client copies ${period}${client ? ` ${safeFileName(client)}` : ''}.zip`, docs,
+    await downloadPdfZip(`${client ? `${safeFileName(client.replace(/\.+$/, ''))} Copies` : 'Client Copies'} - ${range}.zip`, docs,
       (done, total) => { button.textContent = `Making PDFs... ${done} of ${total}`; });
     if (noUsd.length) alert(`Downloaded. No client copy for ${noUsd.join(', ')}: set their USD rate first (Client invoices > VA rates).`);
   } catch (err) { showError(err); } finally { button.disabled = false; button.textContent = label; }
@@ -819,7 +1187,7 @@ $('payAllPaidBtn').onclick = async () => {
   try {
     const b = writeBatch(db);
     const paidAt = Timestamp.now();
-    for (const slip of pending) b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, status: 'paid', paidAt, ...stamp() });
+    for (const slip of pending) b.set(slipRef(slip), { ...slipFields(slip), status: 'paid', paidAt, ...stamp() });
     await b.commit();
     await loadPayroll();
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -837,18 +1205,25 @@ $('payRecountBtn').onclick = async () => {
   const button = $('payRecountBtn');
   button.disabled = true;
   try {
-    const shifts = await fetchShifts($('payFrom').value, $('payTo').value);
+    const [shifts, holidays] = await Promise.all([fetchPayShifts($('payFrom').value, $('payTo').value),
+      usWeekdayHolidays($('payFrom').value, $('payTo').value)]);
     const b = writeBatch(db);
     let changed = 0;
     for (const slip of pending) {
       if (noBreakdown.includes(slip) && !replaceTyped) continue;
-      const { hours, amount, days } = payFor(shifts.filter((x) => x.email === slip.email), slip.phpRate || 0);
-      b.set(doc(db, 'payslips', slipId(slip.periodStart, slip.email)), { ...slip, hours, amount, days, ...stamp() });
+      // Only this payslip's client's shifts (all of the VA's shifts if they have one client).
+      // If that client was since removed from the VA, its payslip keeps the shifts saved under that client's name.
+      const gone = !jobByKey(slipKey(slip));
+      const theirs = shifts.filter((x) => x.email === slip.email && (gone ? x.client === slip.clientName : jobsForShift(vas.get(x.email), x.client).some((j) => j.key === slipKey(slip))));
+      const timeZone = timeZoneOf(slip.clientName);
+      const { hours, amount, days } = payWithHolidays(theirs, slip.phpRate || 0, jobByKey(slipKey(slip)), holidays,
+        { tz: timeZone, from: slip.periodStart, to: slip.periodEnd });
+      b.set(slipRef(slip), { ...slipFields(slip), hours, amount, days, ...stamp() });
       changed += 1;
     }
     if (changed) await b.commit();
     await loadPayroll();
-    const open = shifts.filter((x) => !x.clockOut).length;
+    const open = inEastern(shifts, $('payFrom').value, $('payTo').value).filter((x) => !x.clockOut).length;
     alert(`Recounted ${changed} pending payslip${changed === 1 ? '' : 's'}.`
       + (open ? ` ${open} shift(s) in this period are still open and were not counted.` : ''));
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -873,11 +1248,34 @@ async function loadCompany() {
 $('payCycleForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    await setDoc(doc(db, 'settings', 'payCycle'), { anchor: $('coPayAnchor').value });
+    await setDoc(doc(db, 'settings', 'payCycle'), { anchor: $('coPayAnchor').value }, { merge: true });
     payAnchor = $('coPayAnchor').value;
     fillPayPeriods();
     $('payCycleNote').textContent = 'Saved. Pay periods now start from this date.';
   } catch (err) { showError(err); }
+};
+
+// ---------- Backup ----------
+
+$('backupBtn').onclick = async () => {
+  const btn = $('backupBtn');
+  btn.disabled = true;
+  show('backupResult', false);
+  try {
+    const { counts, failed } = await downloadBackup(me.email, (text) => { $('backupNote').textContent = text; });
+    const blocked = Object.keys(failed).filter((k) => !counts[k]);
+    $('backupNote').textContent = blocked.length
+      ? 'Downloaded, but some parts could not be read (listed below).'
+      : 'Downloaded. Check your Downloads folder.';
+    $('backupResult').replaceChildren(
+      ...Object.entries(counts).map(([k, n]) => el('li', {}, `${k}: ${n} record${n === 1 ? '' : 's'}`)),
+      ...blocked.map((k) => el('li', { className: 'error' }, `${k}: not backed up (the database rules block admins from reading it)`)),
+    );
+    show('backupResult', true);
+  } catch (err) {
+    $('backupNote').textContent = '';
+    showError(err);
+  } finally { btn.disabled = false; }
 };
 
 // ---------- Signature ----------
@@ -891,6 +1289,14 @@ async function loadSignature() {
   $('sigPreview').src = signatureUrl ?? '';
   show('sigPreview', !!signatureUrl);
   show('sigNone', !signatureUrl);
+  // VAs can't read settings/signature, but they can read settings/payCycle, so a copy is kept there for the
+  // payslip PDFs they download from My payslips. Best effort: if the rules refuse it, their copy prints unsigned.
+  if (!signatureUrl) return;
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
+  if (cycle?.data()?.signature !== signatureUrl) {
+    await setDoc(doc(db, 'settings', 'payCycle'), { signature: signatureUrl }, { merge: true })
+      .catch((err) => console.warn('Could not copy the signature for VAs.', err));
+  }
 }
 
 // Shrinks an uploaded image to at most 600px wide so it fits in the database.
@@ -898,15 +1304,38 @@ function imageToDataUrl(file) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(1, 600 / img.width);
-      const canvas = el('canvas', { width: Math.round(img.width * scale), height: Math.round(img.height * scale) });
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(img.src);
-      const png = canvas.toDataURL('image/png');
-      resolve(png.length <= MAX_SIGNATURE_CHARS ? png : canvas.toDataURL('image/jpeg', 0.85));
+      // The paper is removed: white and near-white turn see-through, light grey edges fade out smoothly, and the ink
+      // is kept as it is. Then the picture is cropped to the ink, so the signature can sit over the line and the name.
+      const full = el('canvas', { width: img.width, height: img.height });
+      const fctx = full.getContext('2d');
+      fctx.drawImage(img, 0, 0);
+      const data = fctx.getImageData(0, 0, full.width, full.height);
+      const px = data.data;
+      let minX = full.width; let minY = full.height; let maxX = -1; let maxY = -1;
+      for (let i = 0; i < px.length; i += 4) {
+        const light = (px[i] + px[i + 1] + px[i + 2]) / 3;
+        const ink = Math.max(0, Math.min(1, (235 - light) / 135)); // 235+ = paper, 100- = full ink
+        px[i + 3] = Math.round(px[i + 3] * ink);
+        if (px[i + 3] > 20) {
+          const p = i / 4; const x = p % full.width; const y = (p - x) / full.width;
+          minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+        }
+      }
+      if (maxX < 0) { reject(new Error('No signature found in that image: it looks blank.')); return; }
+      fctx.putImageData(data, 0, 0);
+      const pad = 4;
+      const sx = Math.max(0, minX - pad); const sy = Math.max(0, minY - pad);
+      const sw = Math.min(full.width, maxX + pad + 1) - sx; const sh = Math.min(full.height, maxY + pad + 1) - sy;
+      // Saved as PNG (keeps the see-through background), made smaller until it fits in the database.
+      for (let width = Math.min(600, sw); width >= 100; width = Math.round(width * 0.8)) {
+        const scale = width / sw;
+        const canvas = el('canvas', { width: Math.round(sw * scale), height: Math.max(1, Math.round(sh * scale)) });
+        canvas.getContext('2d').drawImage(full, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        const png = canvas.toDataURL('image/png');
+        if (png.length <= MAX_SIGNATURE_CHARS) { resolve(png); return; }
+      }
+      resolve(''); // too detailed even when small
     };
     img.onerror = () => reject(new Error('That file could not be read as an image.'));
     img.src = URL.createObjectURL(file);
@@ -918,7 +1347,7 @@ $('sigFile').onchange = async () => {
   if (!file) return;
   try {
     const dataUrl = await imageToDataUrl(file);
-    if (dataUrl.length > MAX_SIGNATURE_CHARS) { alert('That image is too detailed. Crop it closer to the signature and try again.'); return; }
+    if (!dataUrl || dataUrl.length > MAX_SIGNATURE_CHARS) { alert('That image is too detailed. Crop it closer to the signature and try again.'); return; }
     await setDoc(doc(db, 'settings', 'signature'), { dataUrl });
     $('sigNote').textContent = 'Saved.';
     await loadSignature();
@@ -983,11 +1412,22 @@ $('invForm').onsubmit = async (e) => {
   const client = $('invClient').value;
   if (!client) { alert('Assign a client to a VA first (Employee demographics > Edit).'); return; }
   try {
-    const shifts = (await fetchShifts($('invFrom').value, $('invTo').value)).filter((s) => s.client === client);
-    const lines = invoiceLines(shifts).map((l) => {
-      const va = vas.get(l.email) ?? {};
-      return { ...l, name: va.name ?? l.email, position: va.position ?? '', usdRate: clientRateOf(l.email) };
-    }).sort((a, b) => a.name.localeCompare(b.name));
+    const from = $('invFrom').value; const to = $('invTo').value;
+    const tz = timeZoneOf(client); // the client's days: Central Time for Good Life and SOS Care Now
+    const [all, holidays] = await Promise.all([fetchPayShifts(from, to), usWeekdayHolidays(from, to)]);
+    const shifts = all.filter((s) => countsFor(s, client));
+    // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
+    // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
+    // Deactivated VAs are left off, unless their last working day is in the range: then only days up to it count.
+    const emails = new Set([...shifts.map((s) => s.email),
+      ...allJobs().filter((j) => j.clientName === client).map((j) => j.email)]
+      .filter((email) => workedIn(vas.get(email), from)));
+    const lines = [...emails].map((email) => {
+      const job = jobForClient(vas.get(email), client); // this VA's details for this client
+      const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
+      const { hours } = payWithHolidays(shifts.filter((s) => s.email === email), 0, job, forThisClient ? holidays : [], { tz, from, to });
+      return { email, hours, name: job?.name ?? email, position: job?.position ?? '', usdRate: job ? clientRateOf(job.key) : 0 };
+    }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
     openDocument(invoiceHtml({
       clientName: client, periodStart: $('invFrom').value, periodEnd: $('invTo').value, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`), lines, signatureUrl,
     }));
@@ -1001,15 +1441,15 @@ const savedRates = new Set(); // VAs whose rate was saved here, so "Saved" survi
 
 // One collapsible box per client listing its VAs, each with a USD rate box and Save.
 function renderInvoiceRates() {
-  const byClient = new Map();
-  for (const va of [...vas.values()].filter((v) => v.clientName && v.role !== 'admin').sort((a, b) => a.name.localeCompare(b.name))) {
-    byClient.set(va.clientName, [...(byClient.get(va.clientName) ?? []), va]);
+  const byClient = new Map(); // deactivated VAs are not listed
+  for (const job of allJobs().filter((j) => j.clientName && j.role !== 'admin' && j.active !== false).sort((a, b) => a.name.localeCompare(b.name))) {
+    byClient.set(job.clientName, [...(byClient.get(job.clientName) ?? []), job]);
   }
   show('invRatesEmpty', byClient.size === 0);
   $('invRates').replaceChildren(...[...byClient].sort((a, b) => a[0].localeCompare(b[0])).map(([client, list]) => {
     const box = el('details', { className: 'client-rates', open: openClients.has(client) });
     box.ontoggle = () => { if (box.open) openClients.add(client); else openClients.delete(client); };
-    const missing = list.filter((v) => !clientRateOf(v.email)).length;
+    const missing = list.filter((j) => !clientRateOf(j.key)).length;
     box.append(
       el('summary', {}, el('strong', { textContent: client }),
         el('span', { className: 'muted', textContent: ` · ${list.length} VA${list.length === 1 ? '' : 's'}${missing ? ` · ${missing} without a rate` : ''}` })),
@@ -1021,11 +1461,12 @@ function renderInvoiceRates() {
   }));
 }
 
+// job: one VA's work for this client (see clients.js).
 function rateRow(va) {
-  const rate = clientRateOf(va.email);
+  const rate = clientRateOf(va.key);
   const edit = el('button', { type: 'button', textContent: 'Edit' });
   edit.onclick = () => openRateEditor(va);
-  const note = el('span', { className: 'muted', role: 'status', textContent: savedRates.has(va.email) ? ' Saved.' : '' });
+  const note = el('span', { className: 'muted', role: 'status', textContent: savedRates.has(va.key) ? ' Saved.' : '' });
   return el('tr', {}, cell(va.name), cell(va.position || ''), numCell(rate ? formatUsd(rate) : 'Not set'), cell(edit, note));
 }
 
@@ -1038,7 +1479,7 @@ function openRateEditor(va) {
   $('rateDialogEmail').textContent = va.email;
   $('rateClient').value = va.clientName ?? '';
   $('ratePosition').value = va.position ?? '';
-  $('rateUsd').value = clientRateOf(va.email) || '';
+  $('rateUsd').value = clientRateOf(va.key) || '';
   $('rateDialog').showModal();
 }
 
@@ -1048,18 +1489,22 @@ $('rateForm').onsubmit = async (e) => {
   e.preventDefault();
   const input = $('rateUsd');
   if (input.validity.badInput || !input.checkValidity()) { alert('Type the rate as a plain number, like 8 or 8.50, without commas or a $ sign.'); return; }
-  const va = vas.get(editingRateVa.email) ?? editingRateVa; // latest record, in case it changed while open
+  const va = jobByKey(editingRateVa.key); // latest details, in case they changed while open
+  if (!va) { $('rateDialog').close(); return; }
   const clientName = $('rateClient').value.trim();
   const position = $('ratePosition').value.trim();
   const rate = round3(Number(input.value) || 0);
+  if (!va.first && !clientName) { alert(`To take ${va.name} off ${va.clientName}, click Remove on that row in Employee demographics.`); return; }
+  const clash = jobsOf(vas.get(va.email)).find((j) => j.key !== va.key && clientName && j.clientName.toLowerCase() === clientName.toLowerCase());
+  if (clash) { alert(`${va.name} already has ${clash.clientName} as another client. Pick a different client.`); return; }
   if (!clientName && !confirm(`Remove ${va.name} from their client? They will no longer appear on that client's invoices.`)) return;
   const save = e.target.querySelector('button.primary');
   save.disabled = true;
   try {
-    if (rate !== clientRateOf(va.email)) {
+    if (rate !== clientRateOf(va.key)) {
       try {
         // Saved only for Client invoices; the VA's rate in Employee demographics is not changed.
-        await setDoc(CLIENT_RATES_DOC(), { rates: { [va.email]: rate } }, { merge: true });
+        await setDoc(CLIENT_RATES_DOC(), { rates: { [va.key]: rate } }, { merge: true });
       } catch (err) {
         if (err.code === 'permission-denied') {
           alert('Not saved: the database rules do not let admins save settings/clientRates yet. Send your developer the "match /settings" part of the Firestore rules.');
@@ -1068,10 +1513,10 @@ $('rateForm').onsubmit = async (e) => {
         throw err;
       }
     }
-    if (clientName !== (va.clientName ?? '') || position !== (va.position ?? '')) {
-      await setDoc(doc(db, 'allowed', va.email), pick({ ...va, clientName, position }));
+    if (clientName !== va.clientName || position !== va.position) {
+      await setDoc(doc(db, 'allowed', va.email), pick(withJobChanges(vas.get(va.email), va.key, { clientName, position })));
     }
-    savedRates.add(va.email);
+    savedRates.add(va.key);
     if (clientName) openClients.add(clientName);
     $('rateDialog').close();
     renderInvoiceRates();

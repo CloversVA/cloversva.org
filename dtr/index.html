@@ -9,8 +9,8 @@
   <link rel="apple-touch-icon" href="/images/favicon/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=33">
-  <script type="module" src="app.js?v=59"></script>
+  <link rel="stylesheet" href="style.css?v=34">
+  <script type="module" src="app.js?v=96"></script>
 </head>
 <body>
   <header class="topbar">
@@ -92,6 +92,7 @@
         <section data-panel="clock">
           <div class="card center">
             <p id="clockState"></p>
+            <label id="clockClientBox" hidden>Client for this shift <select id="clockClient"></select></label>
             <p id="clockTimer" class="timer" aria-live="off"></p>
             <button id="clockBtn" class="clover-btn">
               <img src="../images/clover-icon.png" alt=""><span id="clockLabel">Clock in</span>
@@ -110,17 +111,20 @@
             <p id="curPeriod" class="muted"></p>
             <dl class="details">
               <dt>Hours so far</dt><dd id="curHours"></dd>
-              <dt>Your rate</dt><dd id="myRate"></dd>
-              <dt>USD rate</dt><dd id="myUsdRate"></dd>
               <dt>Estimated pay</dt><dd id="curPay"></dd>
             </dl>
+            <h3>Your clients and rates</h3>
+            <div class="scroll"><table>
+              <thead><tr><th>Client</th><th>Position</th><th class="num">Rate (PHP/hr)</th><th class="num usdCol">USD/hr</th><th>Pay period</th><th class="num">Hours so far</th><th class="num">Estimated pay</th></tr></thead>
+              <tbody id="myRateRows"></tbody>
+            </table></div>
             <p class="muted">You are paid every two weeks, after the period ends. A shift still in progress counts once you clock out. Your day-by-day shifts are on the Time clock page.</p>
           </div>
           <div class="card">
             <h2>My payslips</h2>
-            <p class="muted">One payslip per finished pay period. The PDF lists your hours day by day (Eastern Time).</p>
+            <p class="muted">One payslip per client for each finished pay period. The PDF lists your hours for that client day by day (Central Time for Good Life and SOS Care Now, Eastern Time for other clients).</p>
             <div class="scroll"><table>
-              <thead><tr><th>Pay period</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">USD/hr</th><th class="num">Amount</th><th>Payout</th><th></th></tr></thead>
+              <thead><tr><th>Pay period</th><th>Client</th><th class="num">Hours</th><th class="num">Rate</th><th class="num usdCol">USD/hr</th><th class="num">Amount</th><th>Payout</th><th></th></tr></thead>
               <tbody id="myPayslipRows"></tbody>
             </table></div>
             <p id="myPayslipsEmpty" class="muted">No payslips yet. They appear here once your admin prepares payroll.</p>
@@ -134,7 +138,7 @@
               <dt>Client / clinic / company</dt><dd id="pClient"></dd>
               <dt>Position</dt><dd id="pPosition"></dd>
               <dt>Hourly rate</dt><dd id="pRate"></dd>
-              <dt>USD rate</dt><dd id="pUsdRate"></dd>
+              <dt class="usdCol">USD rate</dt><dd id="pUsdRate" class="usdCol"></dd>
               <dt>Start date</dt><dd id="pStart"></dd>
             </dl>
             <p class="muted">Ask your admin if any of these are wrong.</p>
@@ -165,12 +169,21 @@
 
         <section data-panel="board" hidden>
           <div class="card" data-admin hidden>
+            <h2>Post an announcement</h2>
+            <form id="postForm" class="stack narrow-form">
+              <label>Title <input id="postTitle" maxlength="120" required></label>
+              <label>Message <textarea id="postBody" maxlength="2000" rows="3"></textarea></label>
+              <label>Upload a photo, video or file such as a PDF, Word or Excel document (optional, up to 15 MB) <input id="postMedia" type="file" accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt,.zip"></label>
+              <div class="row"><button class="primary">Post</button><span id="postNote" class="muted" role="status"></span></div>
+            </form>
+          </div>
+          <div class="card" data-admin hidden>
             <h2>Post good vibes</h2>
             <p class="muted">One click posts the animation to the Announcement Wall for everyone, with reactions and messages like any announcement.</p>
             <div class="row">
               <button type="button" class="primary" data-vibe="soon">Team Trust: Payday is on the way</button>
               <button type="button" class="primary" data-vibe="paid">Team Trust: Paid (May sahod na!)</button>
-              <span id="postNote" class="muted" role="status"></span>
+              <span id="vibeNote" class="muted" role="status"></span>
             </div>
           </div>
           <div id="celebrationsCard" class="card" hidden>
@@ -189,6 +202,27 @@
             <div id="pinnedPosts" hidden>
               <!-- Hand-written announcements. data-date (YYYY-MM-DD) places each one in the Announcements list by date, newest first (see board.js).
                    Cards that also have data-notice show a "new announcement" alert at sign-in for NEW_DAYS days. -->
+              <article class="post" data-notice="welcome-jean-leslie" data-date="2026-12-04" data-title="Welcome to the team, Ms. Jean Leslie!">
+                <h3>Welcome to the team, Ms. Jean Leslie!</h3>
+                <img class="board-poster" src="../images/welcome-jean-leslie.jpg" alt="Welcome! Ms. Jean Leslie to Team SOS. We're so glad to have you with us!" loading="lazy">
+                <p>Please join me in welcoming <strong>Ms. Jean Leslie</strong> to Clovers Virtual Assistance Services! 🍀💚</p>
+                <p>As part of <strong>Team SOS</strong>, we look forward to your contributions, collaboration, and commitment to our shared goals.</p>
+                <p>Welcome aboard, Ms. Jean Leslie! We're so glad to have you with us!</p>
+              </article>
+              <article class="post" data-notice="welcome-rena-may" data-date="2026-12-04" data-title="Welcome to the team, Ms. Rena May!">
+                <h3>Welcome to the team, Ms. Rena May!</h3>
+                <img class="board-poster" src="../images/welcome-rena-may.jpg" alt="Welcome! Rena May to Team SOS. We're so glad to have you with us!" loading="lazy">
+                <p>Please join me in welcoming <strong>Ms. Rena May</strong> to Clovers Virtual Assistance Services! 🍀💚</p>
+                <p>As part of <strong>Team SOS</strong>, we look forward to your contributions, collaboration, and commitment to our shared goals.</p>
+                <p>Welcome aboard, Ms. Rena May! We're so glad to have you with us!</p>
+              </article>
+              <article class="post" data-notice="welcome-roan-fhaye" data-date="2026-12-03" data-title="Welcome to the team, Ms. Roan Fhaye!">
+                <h3>Welcome to the team, Ms. Roan Fhaye!</h3>
+                <img class="board-poster" src="../images/welcome-roan-fhaye.jpg" alt="Welcome! Ms. Roan Fhaye to Team Good Life. We're so glad to have you with us!" loading="lazy">
+                <p>Please join me in welcoming <strong>Ms. Roan Fhaye</strong> to Clovers Virtual Assistance Services! 🍀💚</p>
+                <p>As part of <strong>Team Good Life</strong>, we look forward to your contributions, collaboration, and commitment to our shared goals.</p>
+                <p>Welcome aboard, Ms. Roan! We're so glad to have you with us!</p>
+              </article>
               <article class="post" data-notice="welcome-margarita" data-date="2026-11-02" data-title="Welcome to the team, Ms. Margarita Khassandra!">
                 <h3>Welcome to the team, Ms. Margarita Khassandra!</h3>
                 <img class="board-poster" src="../images/welcome-margarita.jpg" alt="Welcome to our team! Ms. Margarita Khassandra, Team Trust. So glad you're here!" loading="lazy">
@@ -272,6 +306,7 @@
             <h2>On the clock now</h2>
             <div class="scroll"><table><thead id="nowHead"><tr>
               <th aria-sort="ascending"><button type="button" class="sort" data-sort="name">VA (Last name, First name)</button></th>
+              <th aria-sort="none"><button type="button" class="sort" data-sort="client">Client</button></th>
               <th aria-sort="none"><button type="button" class="sort" data-sort="since">Since</button></th>
               <th aria-sort="none"><button type="button" class="sort" data-sort="length">So far</button></th>
             </tr></thead><tbody id="nowRows"></tbody></table></div>
@@ -298,13 +333,15 @@
               <button type="button" id="csvBtn" disabled>Download CSV</button>
               <button type="button" id="tsPrintBtn" disabled>Timesheet PDF</button>
             </form>
-            <div class="row"><label>Filter by VA <input id="tsFilter" type="search" placeholder="Type part of a name"></label></div>
+            <div class="row"><label>Client <select id="tsClient"><option value="">All clients</option></select></label>
+              <label>Filter by VA <input id="tsFilter" type="search" placeholder="Type part of a name"></label></div>
             <h3>Totals</h3>
             <div class="scroll"><table><thead><tr><th>VA</th><th>Client</th><th class="num">Shifts</th><th class="num">Worked (H:MM)</th><th class="num">Paid (H:MM)</th><th class="num">Still open</th></tr></thead><tbody id="totalRows"></tbody></table></div>
             <h3>Shifts</h3>
             <p class="muted">Click a column name to sort; click again to reverse.</p>
             <div class="scroll"><table><thead><tr>
               <th aria-sort="none"><button type="button" class="sort" data-sort="name">VA</button></th>
+              <th>Client</th>
               <th aria-sort="ascending"><button type="button" class="sort" data-sort="clockIn">Clock in</button></th>
               <th aria-sort="none"><button type="button" class="sort" data-sort="clockOut">Clock out</button></th>
               <th aria-sort="none"><button type="button" class="sort" data-sort="length">Worked (H:MM)</button></th>
@@ -333,7 +370,7 @@
           <div class="card">
             <h2>VA invoices</h2>
             <ol class="steps muted">
-              <li>Pick a pay period. The list starts with the one still running; the second is the one that just ended.</li>
+              <li>Pick a pay period. The list starts with the one still running; the second is the one that just ended. Good Life (every 14 days from 11/22/2026) and SOS Care Now (1st to 15th, 16th to end of month) have their own pay dates: pick the client first to see its periods.</li>
               <li>Click <b>Create payslips</b>. Each VA with hours gets one payslip: hours &times; their PHP rate. Fixed or added a shift, or approved overtime, afterwards? Click <b>Recount hours</b> to update the pending payslips.</li>
               <li>Set the PHP rate below if needed and click <b>Apply to all</b>. Check each row (<b>Details</b> shows the daily hours and the VA's bank), then pay the VA.</li>
               <li>Click <b>Mark paid</b> on each payslip, or <b>Mark all as paid</b> at the top. The payslip locks and the VA sees it as paid.</li>
@@ -383,7 +420,7 @@
               <label>Due date <input type="date" id="invDue" required></label>
               <button class="primary">Download invoice</button>
             </form>
-            <p class="muted">One line per VA with their total hours for the cut-off, at each VA's USD rate below.</p>
+            <p class="muted">One line per VA with their total hours for the cut-off, at each VA's USD rate below. Weekday US holidays the VA did not work are billed as a full shift, the same as on their payslip.</p>
           </div>
           <div class="card">
             <h2>VA rates per client (USD)</h2>
@@ -412,7 +449,7 @@
               <span class="muted">Full account numbers for everyone listed below. Keep the file private and delete it when you're done.</span>
             </div>
             <div class="scroll"><table>
-              <thead><tr><th>Name</th><th>Client</th><th>Position</th><th class="num">USD/hr</th><th>Role</th><th>Status</th><th></th></tr></thead>
+              <thead><tr><th>Name</th><th>Client</th><th>Position</th><th class="num" title="USD for Trust Home Care, pesos for every other client">Rate</th><th>Role</th><th>Status</th><th></th></tr></thead>
               <tbody id="vaRows"></tbody>
             </table></div>
           </div>
@@ -477,7 +514,7 @@
               <label>First day of a bi-weekly pay period <input id="coPayAnchor" type="date" required></label>
               <div class="row"><button class="primary">Save</button><span id="payCycleNote" class="muted" role="status"></span></div>
             </form>
-            <p class="muted">Periods repeat every 14 days from this date, in Eastern Time. Changing it does not alter payslips already made.</p>
+            <p class="muted">Periods repeat every 14 days from this date, in Eastern Time. Changing it does not alter payslips already made. Good Life (every 14 days from 11/22/2026) and SOS Care Now (1st to 15th, 16th to end of month) keep their own pay dates.</p>
           </div>
           <div class="card">
             <h2>Signature</h2>
@@ -485,6 +522,12 @@
             <img id="sigPreview" class="sig-preview" alt="Current signature" hidden>
             <p id="sigNone" class="muted">No signature uploaded yet.</p>
             <div class="row"><label>Upload a new signature (PNG or JPG) <input id="sigFile" type="file" accept="image/png,image/jpeg"></label><span id="sigNote" class="muted" role="status"></span></div>
+          </div>
+          <div class="card">
+            <h2>Backup</h2>
+            <p class="muted">Downloads everything in the Time Tracker database that admins can read (VAs, shifts and edit history, payslips, leave, overtime, COE requests, announcements, files, company settings) as one file on this computer. Nothing in the database changes. The file holds VA personal and bank details: keep it somewhere private and never upload it to GitHub.</p>
+            <div class="row"><button id="backupBtn" class="primary" type="button">Download a full backup</button><span id="backupNote" class="muted" role="status"></span></div>
+            <ul id="backupResult" class="muted" hidden></ul>
           </div>
         </section>
       </div>
@@ -496,6 +539,7 @@
       <h2>Fix shift for <span id="editName"></span></h2>
       <label>Clock in <input type="datetime-local" id="editIn" required></label>
       <label>Clock out <input type="datetime-local" id="editOut" required></label>
+      <label id="editClientLabel">Client this shift was for <select id="editClient"></select></label>
       <label>Reason for the change <input id="editReason" required minlength="3" maxlength="500"></label>
       <div class="row">
         <button class="primary" value="save">Save</button>
@@ -542,6 +586,36 @@
       <div class="row">
         <button class="primary" value="save">Save</button>
         <button type="button" id="vaCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="jobDialog">
+    <form id="jobForm" method="dialog">
+      <h2><span id="jobDialogTitle">Add a client for</span> <span id="jobDialogName"></span></h2>
+      <p class="muted">Same person, same email and sign-in, another client. Every shift they log counts for all of their clients: each client gets the same hours.
+        Each client gets its own payslip, at the rates set here. Personal and bank details are shared and stay on their first row.</p>
+      <label>Client / clinic / company <input id="jobClient" required maxlength="100" list="clientList"></label>
+      <label>Position <input id="jobPosition" maxlength="100"></label>
+      <label>Hourly rate, PHP (paid to the VA) <input id="jobPhp" type="number" min="0" max="100000" step="0.01"></label>
+      <label>Hourly rate, USD <input id="jobUsd" type="number" min="0" max="1000" step="0.001"></label>
+      <label>Start date with this client <input id="jobStart" type="date"></label>
+      <div class="row">
+        <button class="primary" value="save">Save</button>
+        <button type="button" id="jobCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="endDialog">
+    <form id="endForm" method="dialog">
+      <h2>Deactivate <span id="endDialogName"></span></h2>
+      <p class="muted">They can no longer sign in. Their last pay period's payslip still counts every day up to and including their last day,
+        and invoices for that period still include them. Days after it are marked "After last day".</p>
+      <label>Last working day <input id="endDate" type="date" required></label>
+      <div class="row">
+        <button class="primary" value="save">Deactivate</button>
+        <button type="button" id="endCancel">Cancel</button>
       </div>
     </form>
   </dialog>
