@@ -749,6 +749,11 @@ async function openShiftEditor(shift) {
   $('editName').textContent = shift.name;
   $('editIn').value = toDateTimeInput(shift.clockIn);
   $('editOut').value = shift.clockOut ? toDateTimeInput(shift.clockOut) : '';
+  // The VA's clients (Employee demographics), plus the one saved on the shift if they no longer have it.
+  const clients = [...new Set([shift.client, ...jobsOf(vas.get(shift.email)).map((j) => j.clientName)].filter(Boolean))];
+  $('editClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
+  $('editClient').value = shift.client;
+  show('editClientLabel', clients.length > 1);
   $('editReason').value = '';
   $('editHistory').replaceChildren(el('li', { textContent: 'Loading...' }));
   $('editDialog').showModal();
@@ -774,11 +779,15 @@ $('editForm').onsubmit = async (e) => {
   const entryRef = doc(db, 'entries', editingShift.id);
   const editRef = doc(collection(db, 'entries', editingShift.id, 'edits'));
   const b = writeBatch(db);
-  b.update(entryRef, { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut), lastEditId: editRef.id });
+  // Moving a shift to another of the VA's clients changes which client's payslip and invoice it counts toward.
+  const client = $('editClient').value || editingShift.client;
+  const clientChanged = client !== editingShift.client;
+  b.update(entryRef, { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut), lastEditId: editRef.id,
+    ...(clientChanged ? { client } : {}) });
   b.set(editRef, {
     by: me.email,
     at: serverTimestamp(),
-    reason: $('editReason').value.trim(),
+    reason: clientChanged ? `${$('editReason').value.trim()} (client: ${editingShift.client || 'none'} to ${client})` : $('editReason').value.trim(),
     before: { clockIn: Timestamp.fromDate(editingShift.clockIn), clockOut: editingShift.clockOut ? Timestamp.fromDate(editingShift.clockOut) : null },
     after: { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut) },
   });
