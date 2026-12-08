@@ -129,7 +129,7 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', 
 function dailyTable(slip, info = {}) {
   const { list, absent, short, holidayCount, paidHolidays, leaveCount } = payslipDays(slip, info);
   const startDate = info.startDate ?? '';
-  const lateHours = info.lateHours || FULL_DAY_HOURS;
+  const lateHours = info.lateHours ?? FULL_DAY_HOURS; // 0 = this VA is never tagged
   if (!list.length) return '';
   const notes = [
     leaveCount ? `Approved leave and absence days: <b>${leaveCount}</b>` : '',
