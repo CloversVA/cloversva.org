@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=34">
-  <script type="module" src="app.js?v=70"></script>
+  <script type="module" src="app.js?v=71"></script>
 </head>
 <body>
   <header class="topbar">
@@ -572,6 +572,7 @@
       <label>Hourly rate, PHP (paid to the VA) <input id="vaPhp" type="number" min="0" max="100000" step="0.01"></label>
       <label>Hourly rate, USD <input id="vaUsd" type="number" min="0" max="1000" step="0.001"></label>
       <label>Start date <input id="vaStart" type="date"></label>
+      <label>Hours in a full shift (e.g. 4 for part-time; blank = 8) <input id="vaDayHours" type="number" min="0.5" max="24" step="0.5"></label>
       <label>Role <select id="vaRole"><option value="va">VA</option><option value="admin">Admin</option></select></label>
       <label class="check"><span><input type="checkbox" id="vaAuthApp"> Can use the Auth app (patient files, cloversva.org/reauth)</span></label>
       <h3>Personal information (entered by the VA)</h3>
@@ -599,6 +600,7 @@
       <label>Hourly rate, PHP (paid to the VA) <input id="jobPhp" type="number" min="0" max="100000" step="0.01"></label>
       <label>Hourly rate, USD <input id="jobUsd" type="number" min="0" max="1000" step="0.001"></label>
       <label>Start date with this client <input id="jobStart" type="date"></label>
+      <label>Hours in a full shift (e.g. 4 for part-time; blank = 8) <input id="jobDayHours" type="number" min="0.5" max="24" step="0.5"></label>
       <div class="row">
         <button class="primary" value="save">Save</button>
         <button type="button" id="jobCancel">Cancel</button>

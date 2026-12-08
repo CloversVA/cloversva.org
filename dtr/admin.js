@@ -4,8 +4,8 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, withJobChanges,
-} from './clients.js?v=2';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=26';
+} from './clients.js?v=3';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=27';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=28';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=29';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -29,7 +29,7 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
 // extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp', 'extraClients'];
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'dayHours', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
 let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
 const clientRateOf = (key) => {
@@ -258,6 +258,7 @@ function openJobEditor(va, job) {
   $('jobPhp').value = from.phpRate || '';
   $('jobUsd').value = from.usdRate || '';
   $('jobStart').value = job ? job.startDate : '';
+  $('jobDayHours').value = job && job.dayHours !== 8 ? job.dayHours : '';
   $('jobDialog').showModal();
   $('jobClient').focus();
 }
@@ -282,6 +283,7 @@ $('jobForm').onsubmit = async (e) => {
     phpRate: round2(Number($('jobPhp').value) || 0),
     usdRate: round3(Number($('jobUsd').value) || 0),
     startDate: $('jobStart').value,
+    dayHours: Number($('jobDayHours').value) || 8,
   };
   if (!(fields.phpRate > 0) && va.role === 'va'
     && !confirm(`${va.name} has no PHP hourly rate for ${clientName}, so payslips for it will show ₱0.00. Save anyway?`)) return;
@@ -335,6 +337,7 @@ function openVaEditor(va) {
   $('vaPhp').value = va.phpRate ?? '';
   $('vaUsd').value = va.usdRate ?? '';
   $('vaStart').value = va.startDate ?? '';
+  $('vaDayHours').value = va.dayHours && Number(va.dayHours) !== 8 ? va.dayHours : '';
   $('vaRole').value = va.role;
   $('vaAuthApp').checked = va.authApp === true;
   $('vaProfile').replaceChildren(el('dd', { className: 'muted', textContent: 'Loading...' }));
@@ -401,6 +404,7 @@ $('vaForm').onsubmit = async (e) => {
     phpRate: round2(Number($('vaPhp').value) || 0),
     usdRate: round3(Number($('vaUsd').value) || 0),
     startDate: $('vaStart').value,
+    dayHours: Number($('vaDayHours').value) || 8,
     authApp: $('vaAuthApp').checked,
     extraClients: vas.get(editingVa.email)?.extraClients, // other clients are edited on their own rows; keep them
   };
@@ -743,6 +747,7 @@ $('editForm').onsubmit = async (e) => {
 const slipId = (periodStart, key) => `${periodStart}_${key}`;
 const slipRef = (slip) => doc(db, 'payslips', slipId(slip.periodStart, slipKey(slip)));
 const startDateOf = (slip) => jobByKey(slipKey(slip))?.startDate ?? vas.get(slip.email)?.startDate ?? '';
+const dayHoursOf = (slip) => jobByKey(slipKey(slip))?.dayHours ?? 8; // hours in a full shift for that payslip's client
 
 // Saves new rates on the VAs' records. changes: [[job key, {phpRate}], ...]; several jobs of one VA become one write.
 function saveJobRates(b, changes) {
@@ -873,7 +878,7 @@ function payrollRow(slip, bank) {
   const withLeaves = async (make) => {
     const w = window.open('', '_blank');
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    openDocument(make({ ...info, startDate: startDateOf(slip) }), w);
+    openDocument(make({ ...info, startDate: startDateOf(slip), dayHours: dayHoursOf(slip) }), w);
   };
   const pdf = btn('VA payslip', { title: "The VA's payslip at their PHP pay rate, as a PDF" });
   pdf.onclick = () => withLeaves((leaves) => payslipHtml({ ...slip, paidAt: asDate(slip.paidAt) }, bank, signatureUrl, leaves));
@@ -891,7 +896,7 @@ function payrollRow(slip, bank) {
   const loadDays = async () => {
     daysLoaded = true;
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip) });
+    const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip), dayHours: dayHoursOf(slip) });
     const items = list.map((x) => el('li', { className: x.kind ?? '' },
       `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
       ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : [])));
@@ -1013,7 +1018,7 @@ $('payZipBtn').onclick = async () => {
     for (const slip of slips) {
       const usdRate = clientRateOf(slipKey(slip));
       if (!usdRate) continue;
-      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: startDateOf(slip) };
+      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: startDateOf(slip), dayHours: dayHoursOf(slip) };
       docs.push({ path: `${safeFileName(slip.clientName || 'No client')}/${safeFileName(slip.name)} - client copy ${period}.pdf`,
         html: clientPayrollHtml(slip, usdRate, signatureUrl, info) });
     }
