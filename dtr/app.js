@@ -201,8 +201,6 @@ function renderMe() {
   $('pRate').textContent = perClient((j) => (j.phpRate ? `${formatPhp(j.phpRate)} per hour` : ''), 'Not set');
   $('pUsdRate').textContent = perClient((j) => (j.usdRate ? `${formatUsd(j.usdRate)} per hour` : ''), 'Not set');
   $('pStart').textContent = perClient((j) => (j.startDate ? fmtDay(j.startDate) : ''), 'Not set');
-  $('myRate').textContent = perClient((j) => (j.phpRate ? `${formatPhp(j.phpRate)} per hour` : ''), 'Not set yet');
-  $('myUsdRate').textContent = perClient((j) => (j.usdRate ? `${formatUsd(j.usdRate)} per hour` : ''), 'Not set yet');
   fillClockClients();
   renderCurrentPeriod();
   renderPayslips();
@@ -230,18 +228,19 @@ function renderPayslips() {
   show('myPayslipsEmpty', mySlips.length === 0);
   $('myPayslipRows').replaceChildren(...mySlips.map((s) => {
     const job = myJobs().find((j) => (s.key ?? me.email) === j.key) ?? myJobs()[0]; // the client this payslip is for
+    const clientName = s.clientName || job.clientName || '';
     const usd = job.usdRate ? formatUsd(job.usdRate) : '-';
     const btn = el('button', { textContent: 'Payslip PDF' });
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
       const info = await payslipDayInfo(me.email, s.periodStart, s.periodEnd);
-      openDocument(payslipHtml({ ...s, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: job.startDate }), w);
+      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: job.startDate }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })
       : el('span', { className: 'pill pending', textContent: 'Pending' });
-    const period = `${fmtDay(s.periodStart)} to ${fmtDay(s.periodEnd)}${myJobs().length > 1 && s.clientName ? ` (${s.clientName})` : ''}`;
-    return el('tr', {}, cell(period), numCell(s.hours.toFixed(2)),
+    const period = `${fmtDay(s.periodStart)} to ${fmtDay(s.periodEnd)}`;
+    return el('tr', {}, cell(period), cell(clientName || '-'), numCell(s.hours.toFixed(2)),
       numCell(formatPhp(s.phpRate)), numCell(usd), numCell(formatPhp(s.amount)), cell(status), cell(btn));
   }));
 }
@@ -258,11 +257,16 @@ function renderCurrentPeriod() {
   // Approved overtime lets a shift count past 8 hours, same as in payroll.
   const withOt = periodShifts.map((x) => ({ ...x, otHours: myOvertime.get(x.id)?.status === 'approved' ? myOvertime.get(x.id).extraHours : 0 }));
   // Each client's shifts are paid at that client's rate.
+  // One row per client in "Your clients and rates", with that client's hours and pay so far.
   let hours = 0; let amount = 0;
-  for (const job of myJobs()) {
+  const rows = myJobs().map((job) => {
     const pay = payFor(withOt.filter((x) => jobForClient(me, x.client).key === job.key), job.phpRate);
     hours += pay.hours; amount += pay.amount;
-  }
+    return el('tr', {}, cell(job.clientName || 'Not assigned yet'), cell(job.position || '-'),
+      numCell(job.phpRate ? formatPhp(job.phpRate) : 'Not set yet'), numCell(job.usdRate ? formatUsd(job.usdRate) : 'Not set yet'),
+      numCell(pay.hours.toFixed(2)), numCell(job.phpRate ? formatPhp(pay.amount) : '-'));
+  });
+  $('myRateRows').replaceChildren(...rows);
   $('curHours').textContent = `${hmFromHours(hours)} (${hours.toFixed(2)} h)`;
   $('curPay').textContent = myJobs().some((j) => j.phpRate) ? formatPhp(amount) : 'Shown once your rate is set';
 }
