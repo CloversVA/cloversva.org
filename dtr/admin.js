@@ -69,6 +69,7 @@ export function startAdmin(signedIn, track) {
     const current = $('invClient').value;
     $('invClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(current)) $('invClient').value = current;
+    if ($('invClient').value !== current) setInvoiceDue();
     fillTsClients();
     const payClient = $('payClient').value;
     $('payClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }), ...clients.map((c) => el('option', { value: c, textContent: c })));
@@ -93,13 +94,13 @@ export function startAdmin(signedIn, track) {
   });
   startAdminFiles(me, track);
 
-  const due = calendarToday(BUSINESS_TZ); due.setDate(due.getDate() + 7);
-  $('invDue').value = toDateInput(due);
+  setInvoiceDue();
   // Pay periods depend on the saved pay-cycle start date, so set them once it has loaded.
   loadCompany().finally(() => {
     setPeriod('ts', 'thisBiweek');
     fillPayPeriods();
     setPeriod('inv', 'lastBiweek');
+    setInvoiceDue();
   });
   loadSignature();
 }
@@ -112,7 +113,23 @@ function setPeriod(prefix, kind) {
   $(`${prefix}To`).value = toDateInput(to);
 }
 
-const AFTER_PERIOD = { ts: () => runTimesheet(), inv: () => {} };
+const AFTER_PERIOD = { ts: () => runTimesheet(), inv: () => setInvoiceDue() };
+
+// Starting due date on Client invoices (it can still be changed by hand). Good Life is due the Friday of the week
+// after its pay period ends (period 11/22 to 12/05/2026 is due Friday 12/11/2026); every other client, today + 7 days.
+const isGoodLife = (client) => /good\s*life/i.test(client || '');
+function setInvoiceDue() {
+  let due = calendarToday(BUSINESS_TZ); due.setDate(due.getDate() + 7);
+  const to = $('invTo').value;
+  if (isGoodLife($('invClient').value) && to) {
+    const [y, m, d] = to.split('-').map(Number);
+    due = new Date(y, m - 1, d + 1); // the day after the period ends (a Sunday for a pay period)...
+    due.setDate(due.getDate() + ((5 - due.getDay() + 7) % 7)); // ...then the first Friday from there
+  }
+  $('invDue').value = toDateInput(due);
+}
+$('invClient').addEventListener('change', setInvoiceDue);
+$('invTo').addEventListener('change', setInvoiceDue);
 for (const btn of document.querySelectorAll('[data-period]')) {
   btn.onclick = () => {
     setPeriod(btn.dataset.for, btn.dataset.period);
