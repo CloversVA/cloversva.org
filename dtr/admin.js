@@ -1291,8 +1291,8 @@ const savedRates = new Set(); // VAs whose rate was saved here, so "Saved" survi
 
 // One collapsible box per client listing its VAs, each with a USD rate box and Save.
 function renderInvoiceRates() {
-  const byClient = new Map();
-  for (const job of allJobs().filter((j) => j.clientName && j.role !== 'admin').sort((a, b) => a.name.localeCompare(b.name))) {
+  const byClient = new Map(); // deactivated VAs are not listed
+  for (const job of allJobs().filter((j) => j.clientName && j.role !== 'admin' && j.active !== false).sort((a, b) => a.name.localeCompare(b.name))) {
     byClient.set(job.clientName, [...(byClient.get(job.clientName) ?? []), job]);
   }
   show('invRatesEmpty', byClient.size === 0);
