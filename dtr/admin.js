@@ -3,9 +3,9 @@ import {
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
-  emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, withJobChanges,
-} from './clients.js?v=6';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=31';
+  emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
+} from './clients.js?v=7';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=32';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=33';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=34';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -156,6 +156,12 @@ for (const btn of document.querySelectorAll('[data-period]')) {
 }
 
 const nextDay = (day) => new Date(Date.UTC(...day.split('-').map((n, i) => Number(n) - (i === 1 ? 1 : 0))) + 86_400_000).toISOString().slice(0, 10);
+const prevDay = (day) => new Date(Date.UTC(...day.split('-').map((n, i) => Number(n) - (i === 1 ? 1 : 0))) - 86_400_000).toISOString().slice(0, 10);
+// Shifts for payroll and invoices: one extra day on each side, since some clients count days in Central Time
+// (see timeZoneOf in clients.js). payWithHolidays keeps only the shifts on the period's days in the client's time zone.
+const fetchPayShifts = (fromDay, toDay) => fetchShifts(prevDay(fromDay), nextDay(toDay));
+// Shifts on the days from..to in Eastern Time, for counting open shifts in messages.
+const inEastern = (shifts, from, to) => shifts.filter((s) => { const d = dayKey(s.clockIn, BUSINESS_TZ); return d >= from && d <= to; });
 
 // Shifts that started between two YYYY-MM-DD days (Eastern Time), inclusive.
 async function fetchShifts(fromDay, toDay) {
@@ -753,8 +759,10 @@ async function usWeekdayHolidays(from, to) {
 // Pay for a payslip with weekday US holidays paid: a US holiday the VA did not clock in on counts as a full shift
 // (their hours in a full shift for that client, usually 8). Days before their start date are not paid. A holiday they
 // worked is paid for the hours worked, like any other day. Holiday days are saved with holiday: name, for the payslip.
-function payWithHolidays(shifts, rate, job, holidays) {
-  const pay = payFor(shifts, rate);
+// Shifts are counted on their day in tz, and only days from..to are kept.
+function payWithHolidays(allShifts, rate, job, holidays, { tz, from, to }) {
+  const shifts = allShifts.filter((s) => { const d = dayKey(s.clockIn, tz); return d >= from && d <= to; });
+  const pay = payFor(shifts, rate, tz);
   const worked = new Set(pay.days.map((d) => d.day));
   const extra = holidays.filter((h) => !worked.has(h.day) && !(job?.startDate && h.day < job.startDate))
     .map((h) => ({ day: h.day, hours: job?.dayHours ?? 8, holiday: h.name }));
@@ -976,7 +984,7 @@ $('payCreateBtn').onclick = async () => {
   if (to >= dayKey(new Date(), BUSINESS_TZ)
     && !confirm('This pay period has not ended yet, so later shifts would be missing. Create payslips anyway? (You can use "Recount hours" later.)')) return;
   try {
-    const [shifts, holidays] = await Promise.all([fetchShifts(from, to), usWeekdayHolidays(from, to)]);
+    const [shifts, holidays] = await Promise.all([fetchPayShifts(from, to), usWeekdayHolidays(from, to)]);
     // One payslip per VA per client per period: a VA with two clients gets one for each, at that client's PHP rate.
     // Skip only those that already have a payslip for this exact period. Payslips with other dates are not checked:
     // VAs often have two or more clients paid on different dates, so their payslips' dates overlap on purpose.
@@ -996,18 +1004,19 @@ $('payCreateBtn').onclick = async () => {
         if (job.active && job.clientName && !byJob.has(job.key) && isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) byJob.set(job.key, []);
       }
     }
-    const openCount = shifts.filter((s) => !s.clockOut).length;
+    const openCount = inEastern(shifts, from, to).filter((s) => !s.clockOut).length;
     const b = writeBatch(db);
     let made = 0;
     for (const [key, theirs] of byJob) {
       const job = jobByKey(key);
       if (!job || have.has(key)) continue;
       if (!isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) { otherSchedule.add(job.clientName || 'No client'); continue; }
-      const { hours, amount, days } = payWithHolidays(theirs, job.phpRate, job, holidays);
+      const timeZone = timeZoneOf(job.clientName);
+      const { hours, amount, days } = payWithHolidays(theirs, job.phpRate, job, holidays, { tz: timeZone, from, to });
       if (hours === 0) continue;
       b.set(doc(db, 'payslips', slipId(from, key)), {
         email: job.email, ...(job.first ? {} : { key }), name: job.name, clientName: job.clientName, position: job.position,
-        periodStart: from, periodEnd: to, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
+        periodStart: from, periodEnd: to, timeZone, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
       });
       made += 1;
     }
@@ -1077,7 +1086,7 @@ $('payRecountBtn').onclick = async () => {
   const button = $('payRecountBtn');
   button.disabled = true;
   try {
-    const [shifts, holidays] = await Promise.all([fetchShifts($('payFrom').value, $('payTo').value),
+    const [shifts, holidays] = await Promise.all([fetchPayShifts($('payFrom').value, $('payTo').value),
       usWeekdayHolidays($('payFrom').value, $('payTo').value)]);
     const b = writeBatch(db);
     let changed = 0;
@@ -1087,13 +1096,15 @@ $('payRecountBtn').onclick = async () => {
       // If that client was since removed from the VA, its payslip keeps the shifts saved under that client's name.
       const gone = !jobByKey(slipKey(slip));
       const theirs = shifts.filter((x) => x.email === slip.email && (gone ? x.client === slip.clientName : jobOfShift(x)?.key === slipKey(slip)));
-      const { hours, amount, days } = payWithHolidays(theirs, slip.phpRate || 0, jobByKey(slipKey(slip)), holidays);
-      b.set(slipRef(slip), { ...slip, hours, amount, days, ...stamp() });
+      const timeZone = timeZoneOf(slip.clientName);
+      const { hours, amount, days } = payWithHolidays(theirs, slip.phpRate || 0, jobByKey(slipKey(slip)), holidays,
+        { tz: timeZone, from: slip.periodStart, to: slip.periodEnd });
+      b.set(slipRef(slip), { ...slip, timeZone, hours, amount, days, ...stamp() });
       changed += 1;
     }
     if (changed) await b.commit();
     await loadPayroll();
-    const open = shifts.filter((x) => !x.clockOut).length;
+    const open = inEastern(shifts, $('payFrom').value, $('payTo').value).filter((x) => !x.clockOut).length;
     alert(`Recounted ${changed} pending payslip${changed === 1 ? '' : 's'}.`
       + (open ? ` ${open} shift(s) in this period are still open and were not counted.` : ''));
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -1251,7 +1262,9 @@ $('invForm').onsubmit = async (e) => {
   const client = $('invClient').value;
   if (!client) { alert('Assign a client to a VA first (Employee demographics > Edit).'); return; }
   try {
-    const [all, holidays] = await Promise.all([fetchShifts($('invFrom').value, $('invTo').value), usWeekdayHolidays($('invFrom').value, $('invTo').value)]);
+    const from = $('invFrom').value; const to = $('invTo').value;
+    const tz = timeZoneOf(client); // the client's days: Central Time for Good Life and SOS Care Now
+    const [all, holidays] = await Promise.all([fetchPayShifts(from, to), usWeekdayHolidays(from, to)]);
     const shifts = all.filter((s) => s.client === client);
     // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
     // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
@@ -1260,7 +1273,7 @@ $('invForm').onsubmit = async (e) => {
     const lines = [...emails].map((email) => {
       const job = jobForClient(vas.get(email), client); // this VA's details for this client
       const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
-      const { hours } = payWithHolidays(shifts.filter((s) => s.email === email), 0, job, forThisClient ? holidays : []);
+      const { hours } = payWithHolidays(shifts.filter((s) => s.email === email), 0, job, forThisClient ? holidays : [], { tz, from, to });
       return { email, hours, name: job?.name ?? email, position: job?.position ?? '', usdRate: job ? clientRateOf(job.key) : 0 };
     }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
     openDocument(invoiceHtml({

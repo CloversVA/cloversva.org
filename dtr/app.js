@@ -5,12 +5,12 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=65';
-import { jobForClient, jobsOf, payScheduleOf, schedulePeriods } from './clients.js?v=6';
+import { startAdmin } from './admin.js?v=66';
+import { jobForClient, jobsOf, payScheduleOf, schedulePeriods, timeZoneOf } from './clients.js?v=7';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=33';
-import { coeHtml, payslipHtml } from './docs.js?v=31';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=34';
+import { coeHtml, payslipHtml } from './docs.js?v=32';
 import { auth, db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,
@@ -272,8 +272,9 @@ function renderCurrentPeriod() {
   let hours = 0; let amount = 0;
   const rows = myJobs().map((job, i) => {
     const p = periods[i];
-    const theirs = withOt.filter((x) => jobForClient(me, x.client).key === job.key && within(dayKey(x.clockIn, BUSINESS_TZ), p));
-    const pay = payFor(theirs, job.phpRate);
+    const tz = timeZoneOf(job.clientName); // Central Time for Good Life and SOS Care Now, like their payslips
+    const theirs = withOt.filter((x) => jobForClient(me, x.client).key === job.key && within(dayKey(x.clockIn, tz), p));
+    const pay = payFor(theirs, job.phpRate, tz);
     hours += pay.hours; amount += pay.amount;
     return el('tr', {}, cell(job.clientName || 'Not assigned yet'), cell(job.position || '-'),
       numCell(job.phpRate ? formatPhp(job.phpRate) : 'Not set yet'), ...usdCell(job), cell(periodText(p)),
@@ -298,13 +299,16 @@ function watchCurrentPeriod() {
   const periods = myJobs().map(myPeriod);
   const first = periods.map((p) => p.start).sort()[0];
   const last = periods.map((p) => p.end).sort().at(-1);
+  // From the evening before (Central Time days start an hour after Eastern ones) to the day after the last one.
+  const [fy, fm, fd] = first.split('-').map(Number);
+  const dayBefore = dayKey(new Date(fy, fm - 1, fd - 1));
   if (`${first}|${last}` === watchedRange) { renderCurrentPeriod(); return; }
   watchedRange = `${first}|${last}`;
   const [y, m, d] = last.split('-').map(Number);
-  const dayAfter = dayKey(new Date(y, m - 1, d + 1));
+  const dayAfter = dayKey(new Date(y, m - 1, d + 2));
   periodUnsub?.();
   periodUnsub = onSnapshot(query(collection(db, 'entries'), where('email', '==', me.email),
-    where('clockIn', '>=', Timestamp.fromDate(zonedToDate(first, '00:00', BUSINESS_TZ))),
+    where('clockIn', '>=', Timestamp.fromDate(zonedToDate(dayBefore, '00:00', BUSINESS_TZ))),
     where('clockIn', '<', Timestamp.fromDate(zonedToDate(dayAfter, '00:00', BUSINESS_TZ))), orderBy('clockIn', 'desc')), (snap) => {
     periodShifts = snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))
       .map((x) => ({ id: x.id, clockIn: x.clockIn.toDate(), clockOut: asDate(x.clockOut), client: x.client ?? '' }));

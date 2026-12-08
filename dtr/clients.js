@@ -48,6 +48,11 @@ const OWN_SCHEDULES = [
   { match: /sos\s*care\s*now/i, schedule: { semimonthly: true } }, // twice a month: 1st to 15th, 16th to the end of the month
 ];
 
+// Time zone a client's payslips and invoices count days in. Good Life and SOS Care Now are on US Central Time;
+// every other client on US Eastern Time (the business time zone).
+const CENTRAL_TIME = /good\s*life|sos\s*care\s*now/i;
+export const timeZoneOf = (clientName) => (CENTRAL_TIME.test(clientName || '') ? 'America/Chicago' : 'America/New_York');
+
 // A client's pay schedule: { anchor: 'YYYY-MM-DD' } for 14-day periods from that day, or { semimonthly: true }.
 export function payScheduleOf(clientName, companyAnchor) {
   return OWN_SCHEDULES.find((x) => x.match.test(clientName || ''))?.schedule ?? { anchor: companyAnchor };

@@ -136,7 +136,7 @@ function dailyTable(slip, info = {}) {
     absent ? `Days with no clock-in: <b>${absent}</b>` : '',
     holidayCount ? `Holidays with no clock-in: <b>${holidayCount}</b>` : '',
   ].filter(Boolean);
-  return `<p class="label">Daily hours (Eastern Time)</p>
+  return `<p class="label">Daily hours (${slip.timeZone === 'America/Chicago' ? 'Central Time' : 'Eastern Time'})</p>
 <table class="grid">
   <thead><tr><th>Date</th><th class="num">Hours (H:MM)</th><th>Note</th></tr></thead>
   <tbody>${list.map((r) => `<tr${r.tag ? ` class="${r.kind}"` : ''}><td>${esc(longDate(fromDay(r.day)))}</td>
