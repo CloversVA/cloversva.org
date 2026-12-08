@@ -5,12 +5,12 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=80';
+import { startAdmin } from './admin.js?v=81';
 import { jobsForShift, jobsOf, payScheduleOf, schedulePeriods, sharesShifts, timeZoneOf } from './clients.js?v=15';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=42';
-import { coeHtml, payslipHtml } from './docs.js?v=40';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=43';
+import { coeHtml, payslipHtml } from './docs.js?v=41';
 import { auth, db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,
@@ -36,6 +36,24 @@ let me = null; // the signed-in person's allowed/{email} record, kept live
 let myBank = null;
 // The founder's signature for payslip PDFs: from settings/payCycle (a copy admins keep there) or settings/signature.
 let signatureUrl = null;
+// Fetched again when a payslip PDF is made, so it is there even if the first try had not finished or failed.
+// The copy in settings/payCycle first (VAs may read it), then settings/signature (admins may read it).
+let signatureProblem = '';
+async function loadSignature() {
+  if (signatureUrl) return signatureUrl;
+  const problems = [];
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch((err) => { problems.push(`payCycle: ${err.code || err.message}`); return null; });
+  let sig = cycle?.data()?.signature;
+  if (!sig) {
+    if (cycle) problems.push('payCycle: no signature copy');
+    const snap = await getDoc(doc(db, 'settings', 'signature')).catch((err) => { problems.push(`signature: ${err.code || err.message}`); return null; });
+    sig = snap?.data()?.dataUrl;
+    if (snap && !sig) problems.push('signature: none saved');
+  }
+  signatureUrl = sig || null;
+  signatureProblem = sig ? '' : problems.join('; ');
+  return signatureUrl;
+}
 let myProfile = null;
 let unsubs = [];
 const track = (unsub) => unsubs.push(unsub);
@@ -238,8 +256,10 @@ function renderPayslips() {
     const btn = el('button', { textContent: 'Payslip PDF' });
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
-      const info = await payslipDayInfo(me.email, s.periodStart, s.periodEnd);
-      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
+      const [info, sig] = await Promise.all([payslipDayInfo(me.email, s.periodStart, s.periodEnd), loadSignature()]);
+      // Says why when the founder's signature could not be loaded, so it can be fixed (usually a database rule).
+      if (!sig) alert(`This payslip will print without the founder's signature: it could not be loaded (${signatureProblem || 'unknown'}). Please tell your admin.`);
+      openDocument(payslipHtml({ ...s, clientName, fullName: myProfile?.fullName, paidAt: asDate(s.paidAt) }, myBank, sig, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })
