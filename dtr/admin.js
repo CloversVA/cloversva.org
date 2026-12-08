@@ -4,8 +4,8 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
-} from './clients.js?v=12';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=37';
+} from './clients.js?v=13';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=38';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=39';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=40';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,

@@ -5,12 +5,12 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=77';
-import { jobsForShift, jobsOf, payScheduleOf, schedulePeriods, sharesShifts, timeZoneOf } from './clients.js?v=12';
+import { startAdmin } from './admin.js?v=78';
+import { jobsForShift, jobsOf, payScheduleOf, schedulePeriods, sharesShifts, timeZoneOf } from './clients.js?v=13';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=39';
-import { coeHtml, payslipHtml } from './docs.js?v=37';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=40';
+import { coeHtml, payslipHtml } from './docs.js?v=38';
 import { auth, db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,

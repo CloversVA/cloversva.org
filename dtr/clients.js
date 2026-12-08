@@ -40,7 +40,7 @@ export function jobForClient(va, client) {
 
 // VAs whose every shift counts for all of their clients at once (no client to pick at clock-in): each client's payslip
 // and invoice includes all their hours. By name.
-const SHARED_SHIFTS = /rena\s*may|\bjean\b/i;
+const SHARED_SHIFTS = /rena\s*may|jean\s*leslie/i; // Rena May; Jean Leslie Rutaquio
 export const sharesShifts = (va) => SHARED_SHIFTS.test(va?.name || '');
 
 // The jobs a shift counts toward: all of the VA's jobs if they share shifts, otherwise the one for the shift's client.
