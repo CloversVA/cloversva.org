@@ -5,12 +5,12 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=76';
-import { jobForClient, jobsOf, payScheduleOf, schedulePeriods, timeZoneOf } from './clients.js?v=11';
+import { startAdmin } from './admin.js?v=77';
+import { jobsForShift, jobsOf, payScheduleOf, schedulePeriods, sharesShifts, timeZoneOf } from './clients.js?v=12';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=38';
-import { coeHtml, payslipHtml } from './docs.js?v=36';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=39';
+import { coeHtml, payslipHtml } from './docs.js?v=37';
 import { auth, db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,
@@ -213,7 +213,7 @@ function renderMe() {
 const CLOCK_CLIENT_KEY = 'cloversva.clockClient';
 function fillClockClients() {
   const jobs = myJobs();
-  const many = jobs.length > 1;
+  const many = jobs.length > 1 && !sharesShifts(me); // a VA whose shifts count for all their clients picks none
   show('clockClientBox', many && !openShift);
   if (!many) return;
   let saved = $('clockClient').value;
@@ -222,7 +222,7 @@ function fillClockClients() {
   if (jobs.some((j) => j.clientName === saved)) $('clockClient').value = saved;
 }
 $('clockClient').onchange = () => { try { localStorage.setItem(CLOCK_CLIENT_KEY, $('clockClient').value); } catch { /* not saved: fine */ } };
-const clockInClient = () => (myJobs().length > 1 ? $('clockClient').value : me.clientName ?? '');
+const clockInClient = () => (myJobs().length > 1 && !sharesShifts(me) ? $('clockClient').value : me.clientName ?? '');
 
 // The USD/hr cell for a client: "-" for clients paid in pesos only, and no cell at all when none of my clients has a USD rate.
 const usdCell = (job) => (hasUsd() ? [numCell(job.usdRate ? formatUsd(job.usdRate) : '-')] : []);
@@ -273,7 +273,7 @@ function renderCurrentPeriod() {
   const rows = myJobs().map((job, i) => {
     const p = periods[i];
     const tz = timeZoneOf(job.clientName); // Central Time for Good Life and SOS Care Now, like their payslips
-    const theirs = withOt.filter((x) => jobForClient(me, x.client).key === job.key && within(dayKey(x.clockIn, tz), p));
+    const theirs = withOt.filter((x) => jobsForShift(me, x.client).some((j) => j.key === job.key) && within(dayKey(x.clockIn, tz), p));
     const pay = payFor(theirs, job.phpRate, tz);
     hours += pay.hours; amount += pay.amount;
     return el('tr', {}, cell(job.clientName || 'Not assigned yet'), cell(job.position || '-'),

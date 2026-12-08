@@ -38,6 +38,17 @@ export function jobForClient(va, client) {
   return jobs.find((j) => !j.first && client && j.clientName === client) ?? jobs[0];
 }
 
+// VAs whose every shift counts for all of their clients at once (no client to pick at clock-in): each client's payslip
+// and invoice includes all their hours. By name.
+const SHARED_SHIFTS = /rena\s*may|\bjean\b/i;
+export const sharesShifts = (va) => SHARED_SHIFTS.test(va?.name || '');
+
+// The jobs a shift counts toward: all of the VA's jobs if they share shifts, otherwise the one for the shift's client.
+export function jobsForShift(va, client) {
+  if (!va) return [];
+  return sharesShifts(va) ? jobsOf(va) : [jobForClient(va, client)];
+}
+
 export const emailOfKey = (key) => key.split('#')[0];
 
 export const newJobId = () => Math.random().toString(36).slice(2, 10);
