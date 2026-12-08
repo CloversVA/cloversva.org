@@ -993,6 +993,13 @@ $('payCreateBtn').onclick = async () => {
       const key = jobOfShift(s)?.key;
       if (key) byJob.set(key, [...(byJob.get(key) ?? []), s]);
     }
+    // A weekday US holiday is paid even with no clock-in, so active VAs on this pay schedule with no shifts at all
+    // still get a payslip for the holiday.
+    if (holidays.length) {
+      for (const job of allJobs()) {
+        if (job.active && job.clientName && !byJob.has(job.key) && isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) byJob.set(job.key, []);
+      }
+    }
     const openCount = shifts.filter((s) => !s.clockOut).length;
     const b = writeBatch(db);
     let made = 0;
