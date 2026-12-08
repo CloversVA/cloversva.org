@@ -5,7 +5,7 @@ import {
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
 } from './clients.js?v=8';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=33';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=34';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=35';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=36';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -1209,15 +1209,38 @@ function imageToDataUrl(file) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(1, 600 / img.width);
-      const canvas = el('canvas', { width: Math.round(img.width * scale), height: Math.round(img.height * scale) });
-      const ctx = canvas.getContext('2d');
-      ctx.fillStyle = '#fff';
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
       URL.revokeObjectURL(img.src);
-      const png = canvas.toDataURL('image/png');
-      resolve(png.length <= MAX_SIGNATURE_CHARS ? png : canvas.toDataURL('image/jpeg', 0.85));
+      // The paper is removed: white and near-white turn see-through, light grey edges fade out smoothly, and the ink
+      // is kept as it is. Then the picture is cropped to the ink, so the signature can sit over the line and the name.
+      const full = el('canvas', { width: img.width, height: img.height });
+      const fctx = full.getContext('2d');
+      fctx.drawImage(img, 0, 0);
+      const data = fctx.getImageData(0, 0, full.width, full.height);
+      const px = data.data;
+      let minX = full.width; let minY = full.height; let maxX = -1; let maxY = -1;
+      for (let i = 0; i < px.length; i += 4) {
+        const light = (px[i] + px[i + 1] + px[i + 2]) / 3;
+        const ink = Math.max(0, Math.min(1, (235 - light) / 135)); // 235+ = paper, 100- = full ink
+        px[i + 3] = Math.round(px[i + 3] * ink);
+        if (px[i + 3] > 20) {
+          const p = i / 4; const x = p % full.width; const y = (p - x) / full.width;
+          minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+        }
+      }
+      if (maxX < 0) { reject(new Error('No signature found in that image: it looks blank.')); return; }
+      fctx.putImageData(data, 0, 0);
+      const pad = 4;
+      const sx = Math.max(0, minX - pad); const sy = Math.max(0, minY - pad);
+      const sw = Math.min(full.width, maxX + pad + 1) - sx; const sh = Math.min(full.height, maxY + pad + 1) - sy;
+      // Saved as PNG (keeps the see-through background), made smaller until it fits in the database.
+      for (let width = Math.min(600, sw); width >= 100; width = Math.round(width * 0.8)) {
+        const scale = width / sw;
+        const canvas = el('canvas', { width: Math.round(sw * scale), height: Math.max(1, Math.round(sh * scale)) });
+        canvas.getContext('2d').drawImage(full, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        const png = canvas.toDataURL('image/png');
+        if (png.length <= MAX_SIGNATURE_CHARS) { resolve(png); return; }
+      }
+      resolve(''); // too detailed even when small
     };
     img.onerror = () => reject(new Error('That file could not be read as an image.'));
     img.src = URL.createObjectURL(file);
@@ -1229,7 +1252,7 @@ $('sigFile').onchange = async () => {
   if (!file) return;
   try {
     const dataUrl = await imageToDataUrl(file);
-    if (dataUrl.length > MAX_SIGNATURE_CHARS) { alert('That image is too detailed. Crop it closer to the signature and try again.'); return; }
+    if (!dataUrl || dataUrl.length > MAX_SIGNATURE_CHARS) { alert('That image is too detailed. Crop it closer to the signature and try again.'); return; }
     await setDoc(doc(db, 'settings', 'signature'), { dataUrl });
     $('sigNote').textContent = 'Saved.';
     await loadSignature();

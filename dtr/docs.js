@@ -55,13 +55,12 @@ function page(title, body, extraCss = '') {
   .footer { text-align: center; margin-top: 40px; font-family: Poppins, sans-serif; font-weight: 600; letter-spacing: .06em; }
   .footer .thanks { color: #81be39; }
   .footer .contact { color: #0a5a2e; }
-  .sign { margin-top: 48px; width: 240px; text-align: center; } /* name, title and company centered under the line */
-  .sign .line { width: 240px; border-bottom: 1px solid #152318; height: 36px; position: relative; z-index: 1; }
+  .sign { margin-top: 48px; width: 240px; text-align: center; position: relative; } /* name, title and company centered under the line */
+  .sign .line { width: 240px; border-bottom: 1px solid #152318; height: 50px; }
   .sign .line + div { margin-top: 10px; }
-  /* The signature sits on the line, dipping just below it; the line is drawn on top so it never gets covered,
-     and the name starts below the dip so the two never overlap. */
-  .sign .sig { display: block; height: 70px; max-width: 220px; object-fit: contain; object-position: center bottom;
-    margin: 0 auto -42px; mix-blend-mode: multiply; position: relative; z-index: 0; }
+  /* The signature (a see-through PNG) is laid over the line and the top of the name, like a pen signature on paper. */
+  .sign .sig { position: absolute; top: 0; left: 50%; transform: translateX(-50%); height: 80px; max-width: 230px;
+    object-fit: contain; mix-blend-mode: multiply; z-index: 2; }
   .tag { display: inline-block; padding: 1px 8px; border-radius: 999px; background: #fde9c8; color: #7a4a00; font-size: 12px; font-weight: 600; }
   tr.leave td { background: #fff8ec; }
   tr.absent td { background: #fdeeee; }
