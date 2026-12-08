@@ -1,21 +1,23 @@
 // A VA can work for more than one client under the same email.
-// allowed/{email} holds their first client (clientName, position, phpRate, usdRate, startDate, dayHours, noLateTag), and
-// extraClients holds any others: [{ id, clientName, position, phpRate, usdRate, startDate, dayHours, noLateTag }].
+// allowed/{email} holds their first client (clientName, position, phpRate, usdRate, startDate), and
+// extraClients holds any others: [{ id, clientName, position, phpRate, usdRate, startDate }].
 // Each pairing of a VA and one client is a "job". The first job's key is the plain email, so payslips and client
 // rates saved before this existed still match it; every other job's key is "email#id".
 
+// Roan Fhaye works a 4-hour shift and is never tagged "Deduction due to late log in", whatever time she logs in.
+// Everyone else: an 8-hour full shift, and a weekday with fewer hours logged is tagged as a late log-in.
+const NO_LATE_TAG = /roan\s*fhaye/i;
+
 export function jobsOf(va) {
   if (!va) return [];
+  const roan = NO_LATE_TAG.test(va.name || '');
   const base = { email: va.email, name: va.name, role: va.role, active: va.active };
   const job = (key, x, extraId = null) => ({
     ...base, key, extraId, first: !extraId,
     clientName: x.clientName || '', position: x.position || '', phpRate: Number(x.phpRate) || 0, usdRate: Number(x.usdRate) || 0,
     startDate: x.startDate || '',
-    dayHours: Number(x.dayHours) || 8, // a full shift for this job (what a paid US holiday counts as)
-    noLateTag: Boolean(x.noLateTag),
-    // A weekday with fewer logged hours than this is tagged "Deduction due to late log in": a full shift, or 0 (never)
-    // when the "never tag late log in" box is ticked for this job.
-    lateHours: x.noLateTag ? 0 : Number(x.dayHours) || 8,
+    dayHours: roan ? 4 : 8, // a full shift: what a paid US holiday counts as
+    lateHours: roan ? 0 : 8, // a weekday with fewer hours logged is tagged as a late log-in (0 = never)
   });
   return [job(va.email, va), ...(va.extraClients ?? []).map((x) => job(`${va.email}#${x.id}`, x, x.id))];
 }
