@@ -1,6 +1,6 @@
 // A VA can work for more than one client under the same email.
-// allowed/{email} holds their first client (clientName, position, phpRate, usdRate, startDate, dayHours), and
-// extraClients holds any others: [{ id, clientName, position, phpRate, usdRate, startDate, dayHours }].
+// allowed/{email} holds their first client (clientName, position, phpRate, usdRate, startDate, dayHours, lateHours), and
+// extraClients holds any others: [{ id, clientName, position, phpRate, usdRate, startDate, dayHours, lateHours }].
 // Each pairing of a VA and one client is a "job". The first job's key is the plain email, so payslips and client
 // rates saved before this existed still match it; every other job's key is "email#id".
 
@@ -11,7 +11,9 @@ export function jobsOf(va) {
     ...base, key, extraId, first: !extraId,
     clientName: x.clientName || '', position: x.position || '', phpRate: Number(x.phpRate) || 0, usdRate: Number(x.usdRate) || 0,
     startDate: x.startDate || '',
-    dayHours: Number(x.dayHours) || 8, // a full day for this job; fewer hours on a weekday is tagged as a late log-in
+    dayHours: Number(x.dayHours) || 8, // a full shift for this job (what a paid US holiday counts as)
+    // A weekday with fewer logged hours than this is tagged "Deduction due to late log in"; blank = a full shift.
+    lateHours: Number(x.lateHours) || Number(x.dayHours) || 8,
   });
   return [job(va.email, va), ...(va.extraClients ?? []).map((x) => job(`${va.email}#${x.id}`, x, x.id))];
 }
