@@ -3,9 +3,9 @@ import {
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
-  emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
-} from './clients.js?v=10';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=35';
+  emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
+} from './clients.js?v=15';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=40';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=37';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=42';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -56,6 +56,9 @@ let vas = new Map(); // email -> allowed record (plus settings/vaExtras), kept l
 const allJobs = () => [...vas.values()].flatMap(jobsOf);
 const jobByKey = (key) => jobsOf(vas.get(emailOfKey(key))).find((j) => j.key === key);
 const jobOfShift = (s) => jobForClient(vas.get(s.email), s.client);
+// Whether a shift counts toward a client: its own client, or any of the VA's clients if they share shifts (clients.js).
+const countsFor = (s, client) => s.client === client
+  || (sharesShifts(vas.get(s.email)) && jobsOf(vas.get(s.email)).some((j) => j.clientName === client));
 const slipKey = (slip) => slip.key ?? slip.email; // payslips made before VAs could have several clients have no key
 const allClients = () => [...new Set(allJobs().map((j) => j.clientName).filter(Boolean))].sort();
 
@@ -578,12 +581,13 @@ function fillTsClients() {
 }
 
 // A shift belongs to the client the VA worked for when they clocked in.
-const matchesClient = (s) => !$('tsClient').value || s.client === $('tsClient').value;
+const matchesClient = (s) => !$('tsClient').value || countsFor(s, $('tsClient').value);
 
 // The filtered, sorted shifts currently on screen; the CSV and PDF use exactly these.
 const shownShifts = () => sortShifts(tsShifts.filter((s) => matchesClient(s) && matchesName(s, $('tsFilter').value)), tsSort.key, tsSort.dir);
 // Totals: one row per VA per client, so a VA with two clients gets a row for each.
-const totalsOf = (shifts) => summarize(shifts, (s) => jobOfShift(s)?.key ?? s.email)
+const totalsOf = (shifts) => summarize(shifts, (s) => (sharesShifts(vas.get(s.email)) && $('tsClient').value
+  ? jobForClient(vas.get(s.email), $('tsClient').value)?.key : jobOfShift(s)?.key) ?? s.email)
   .map((r) => ({ ...r, clientName: jobByKey(r.key)?.clientName ?? vas.get(r.email)?.clientName ?? '' }))
   .sort((a, b) => a.name.localeCompare(b.name) || a.clientName.localeCompare(b.clientName));
 
@@ -749,6 +753,11 @@ async function openShiftEditor(shift) {
   $('editName').textContent = shift.name;
   $('editIn').value = toDateTimeInput(shift.clockIn);
   $('editOut').value = shift.clockOut ? toDateTimeInput(shift.clockOut) : '';
+  // The VA's clients (Employee demographics), plus the one saved on the shift if they no longer have it.
+  const clients = [...new Set([shift.client, ...jobsOf(vas.get(shift.email)).map((j) => j.clientName)].filter(Boolean))];
+  $('editClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
+  $('editClient').value = shift.client;
+  show('editClientLabel', clients.length > 1 && !sharesShifts(vas.get(shift.email))); // shared shifts count for every client
   $('editReason').value = '';
   $('editHistory').replaceChildren(el('li', { textContent: 'Loading...' }));
   $('editDialog').showModal();
@@ -774,11 +783,15 @@ $('editForm').onsubmit = async (e) => {
   const entryRef = doc(db, 'entries', editingShift.id);
   const editRef = doc(collection(db, 'entries', editingShift.id, 'edits'));
   const b = writeBatch(db);
-  b.update(entryRef, { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut), lastEditId: editRef.id });
+  // Moving a shift to another of the VA's clients changes which client's payslip and invoice it counts toward.
+  const client = $('editClient').value || editingShift.client;
+  const clientChanged = client !== editingShift.client;
+  b.update(entryRef, { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut), lastEditId: editRef.id,
+    ...(clientChanged ? { client } : {}) });
   b.set(editRef, {
     by: me.email,
     at: serverTimestamp(),
-    reason: $('editReason').value.trim(),
+    reason: clientChanged ? `${$('editReason').value.trim()} (client: ${editingShift.client || 'none'} to ${client})` : $('editReason').value.trim(),
     before: { clockIn: Timestamp.fromDate(editingShift.clockIn), clockOut: editingShift.clockOut ? Timestamp.fromDate(editingShift.clockOut) : null },
     after: { clockIn: Timestamp.fromDate(clockIn), clockOut: Timestamp.fromDate(clockOut) },
   });
@@ -1090,8 +1103,7 @@ $('payCreateBtn').onclick = async () => {
     const byJob = new Map();
     const otherSchedule = new Set(); // VAs whose client is paid on different dates: their payslips are made from that client's list
     for (const s of shifts) {
-      const key = jobOfShift(s)?.key;
-      if (key) byJob.set(key, [...(byJob.get(key) ?? []), s]);
+      for (const job of jobsForShift(vas.get(s.email), s.client)) byJob.set(job.key, [...(byJob.get(job.key) ?? []), s]);
     }
     // A weekday US holiday is paid even with no clock-in, so active VAs on this pay schedule with no shifts at all
     // still get a payslip for the holiday.
@@ -1191,7 +1203,7 @@ $('payRecountBtn').onclick = async () => {
       // Only this payslip's client's shifts (all of the VA's shifts if they have one client).
       // If that client was since removed from the VA, its payslip keeps the shifts saved under that client's name.
       const gone = !jobByKey(slipKey(slip));
-      const theirs = shifts.filter((x) => x.email === slip.email && (gone ? x.client === slip.clientName : jobOfShift(x)?.key === slipKey(slip)));
+      const theirs = shifts.filter((x) => x.email === slip.email && (gone ? x.client === slip.clientName : jobsForShift(vas.get(x.email), x.client).some((j) => j.key === slipKey(slip))));
       const timeZone = timeZoneOf(slip.clientName);
       const { hours, amount, days } = payWithHolidays(theirs, slip.phpRate || 0, jobByKey(slipKey(slip)), holidays,
         { tz: timeZone, from: slip.periodStart, to: slip.periodEnd });
@@ -1392,7 +1404,7 @@ $('invForm').onsubmit = async (e) => {
     const from = $('invFrom').value; const to = $('invTo').value;
     const tz = timeZoneOf(client); // the client's days: Central Time for Good Life and SOS Care Now
     const [all, holidays] = await Promise.all([fetchPayShifts(from, to), usWeekdayHolidays(from, to)]);
-    const shifts = all.filter((s) => s.client === client);
+    const shifts = all.filter((s) => countsFor(s, client));
     // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
     // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
     // Deactivated VAs are left off, unless their last working day is in the range: then only days up to it count.

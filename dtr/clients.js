@@ -8,12 +8,19 @@
 // Everyone else: an 8-hour full shift, and a weekday with fewer hours logged is tagged as a late log-in.
 const NO_LATE_TAG = /roan\s*fhaye/i;
 
+// US holidays a VA is not paid or billed for because it was not their shift, by name. Admins can also mark these in
+// Payroll > Details ("Don't pay this holiday"), which is kept in settings/vaExtras.
+const NO_HOLIDAY_PAY = [
+  { name: /dannica|\bnica\b/i, days: ['2026-11-26'] }, // Thanksgiving 2026: not her shift
+];
+
 export function jobsOf(va) {
   if (!va) return [];
   const roan = NO_LATE_TAG.test(va.name || '');
   // endDate: a deactivated VA's last working day (YYYY-MM-DD), set when they were deactivated.
   // noHolidayPay: US holiday days (YYYY-MM-DD) this VA is not paid or billed for, e.g. not their shift (set in Payroll > Details).
-  const base = { email: va.email, name: va.name, role: va.role, active: va.active, endDate: va.endDate || '', noHolidayPay: va.noHolidayPay ?? [] };
+  const base = { email: va.email, name: va.name, role: va.role, active: va.active, endDate: va.endDate || '', noHolidayPay: [...(va.noHolidayPay ?? []),
+    ...NO_HOLIDAY_PAY.filter((x) => x.name.test(va.name || '')).flatMap((x) => x.days)] };
   const job = (key, x, extraId = null) => ({
     ...base, key, extraId, first: !extraId,
     clientName: x.clientName || '', position: x.position || '', phpRate: Number(x.phpRate) || 0, usdRate: Number(x.usdRate) || 0,
@@ -29,6 +36,17 @@ export function jobsOf(va) {
 export function jobForClient(va, client) {
   const jobs = jobsOf(va);
   return jobs.find((j) => !j.first && client && j.clientName === client) ?? jobs[0];
+}
+
+// Every VA's shifts count for all of their clients at once (no client to pick at clock-in): each client's payslip and
+// invoice includes all their hours, at that client's rates and on that client's pay dates. (First asked for Rena May
+// Nebrida and Jean Leslie Rutaquio, then for every VA.) Kept as a function so it could be limited again.
+export const sharesShifts = (va) => Boolean(va);
+
+// The jobs a shift counts toward: all of the VA's jobs if they share shifts, otherwise the one for the shift's client.
+export function jobsForShift(va, client) {
+  if (!va) return [];
+  return sharesShifts(va) ? jobsOf(va) : [jobForClient(va, client)];
 }
 
 export const emailOfKey = (key) => key.split('#')[0];
