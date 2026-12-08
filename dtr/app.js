@@ -5,8 +5,8 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=71';
-import { jobForClient, jobsOf, payScheduleOf, schedulePeriods, timeZoneOf } from './clients.js?v=8';
+import { startAdmin } from './admin.js?v=72';
+import { jobForClient, jobsOf, payScheduleOf, schedulePeriods, timeZoneOf } from './clients.js?v=9';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
 import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=36';

@@ -12,7 +12,8 @@ export function jobsOf(va) {
   if (!va) return [];
   const roan = NO_LATE_TAG.test(va.name || '');
   // endDate: a deactivated VA's last working day (YYYY-MM-DD), set when they were deactivated.
-  const base = { email: va.email, name: va.name, role: va.role, active: va.active, endDate: va.endDate || '' };
+  // noHolidayPay: US holiday days (YYYY-MM-DD) this VA is not paid or billed for, e.g. not their shift (set in Payroll > Details).
+  const base = { email: va.email, name: va.name, role: va.role, active: va.active, endDate: va.endDate || '', noHolidayPay: va.noHolidayPay ?? [] };
   const job = (key, x, extraId = null) => ({
     ...base, key, extraId, first: !extraId,
     clientName: x.clientName || '', position: x.position || '', phpRate: Number(x.phpRate) || 0, usdRate: Number(x.usdRate) || 0,

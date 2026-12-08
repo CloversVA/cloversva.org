@@ -4,7 +4,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
-} from './clients.js?v=8';
+} from './clients.js?v=9';
 import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=34';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
@@ -29,7 +29,7 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
 // extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'endDate', 'authApp', 'extraClients'];
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'endDate', 'noHolidayPay', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
 let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
 const clientRateOf = (key) => {
@@ -428,6 +428,7 @@ $('vaForm').onsubmit = async (e) => {
     role: $('vaRole').value,
     active: editingVa.active,
     endDate: vas.get(editingVa.email)?.endDate, // a deactivated VA's last working day; kept
+    noHolidayPay: vas.get(editingVa.email)?.noHolidayPay, // holidays not paid to them (Payroll > Details); kept
     clientName: $('vaClient').value.trim(),
     position: $('vaPosition').value.trim(),
     phpRate: round2(Number($('vaPhp').value) || 0),
@@ -789,7 +790,7 @@ async function usWeekdayHolidays(from, to) {
 // For a deactivated VA, nothing after their last working day counts.
 function payWithHolidays(allShifts, rate, job, allHolidays, { tz, from, to }) {
   const last = job?.endDate && job.active === false ? job.endDate : to;
-  const holidays = allHolidays.filter((h) => h.day <= last);
+  const holidays = allHolidays.filter((h) => h.day <= last && !(job?.noHolidayPay ?? []).includes(h.day));
   const shifts = allShifts.filter((s) => { const d = dayKey(s.clockIn, tz); return d >= from && d <= to && d <= last; });
   const pay = payFor(shifts, rate, tz);
   const worked = new Set(pay.days.map((d) => d.day));
@@ -953,9 +954,20 @@ function payrollRow(slip, bank) {
     daysLoaded = true;
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
     const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) });
+    // On a pending payslip, a paid US holiday can be taken off (e.g. it was not their shift), and put back.
+    const skipped = vas.get(slip.email)?.noHolidayPay ?? [];
+    const usHoliday = new Map(info.holidays.filter((h) => h.country === 'US').map((h) => [h.day, h.name]));
+    const holidayButton = (x) => {
+      if (!pending) return [];
+      if (x.paidHoliday) return [' ', btn("Don't pay this holiday", { onclick: () => setHolidayPay(slip, x.day, false) })];
+      if (skipped.includes(x.day) && usHoliday.has(x.day) && !x.hours) {
+        return [' ', btn('Pay this holiday', { onclick: () => setHolidayPay(slip, x.day, true, usHoliday.get(x.day)) })];
+      }
+      return [];
+    };
     const items = list.map((x) => el('li', { className: x.kind ?? '' },
       `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
-      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : [])));
+      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : []), ...holidayButton(x)));
     dayBox.replaceChildren(
       ...(slip.days?.length ? [] : [el('p', { className: 'muted', textContent: 'No daily breakdown saved for this payslip. Click "Recount hours" at the top to add it.' })]),
       ...(items.length ? [el('ul', {}, ...items)] : []),
@@ -978,6 +990,29 @@ function payrollRow(slip, bank) {
   const row = el('tr', { className: 'pay-main' }, cell(who), numCell(slip.hours.toFixed(2)),
     numCell(payUsd ? formatUsd(payUsd) : '-'), numCell(formatPhp(slip.phpRate)), numCell(formatPhp(slip.amount)), cell(status), cell(buttons));
   return [row, detailsRow];
+}
+
+// Takes a paid US holiday off a pending payslip (pay = false) or puts it back. The day is remembered on the VA's record,
+// so "Recount hours" and client invoices leave it out too.
+async function setHolidayPay(slip, day, pay, name = '') {
+  const va = vas.get(slip.email);
+  if (!va) return;
+  if (!confirm(pay ? `Pay ${slip.name} for the US holiday on ${fmtDay(day)} (${name})? It is billed to the client too.`
+    : `Remove the paid US holiday on ${fmtDay(day)} from ${slip.name}'s payslip? It won't be billed to the client either.`)) return;
+  const job = jobByKey(slipKey(slip));
+  const days = pay
+    ? [...(slip.days ?? []).filter((d) => d.day !== day), { day, hours: job?.dayHours ?? 8, holiday: name }].sort((a, b) => a.day.localeCompare(b.day))
+    : (slip.days ?? []).filter((d) => !(d.day === day && d.holiday));
+  const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
+  const skipped = new Set(va.noHolidayPay ?? []);
+  if (pay) skipped.delete(day); else skipped.add(day);
+  try {
+    const b = writeBatch(db);
+    b.set(doc(db, 'allowed', va.email), pick({ ...va, noHolidayPay: [...skipped].sort() }));
+    b.set(slipRef(slip), { ...slip, days, hours, amount: round2(hours * (slip.phpRate || 0)), ...stamp() });
+    await b.commit();
+    await loadPayroll();
+  } catch (err) { showError(err); }
 }
 
 async function saveSlip(slip) {
