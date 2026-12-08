@@ -4,8 +4,8 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, withJobChanges,
-} from './clients.js?v=4';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=30';
+} from './clients.js?v=5';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=31';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=32';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=33';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -29,7 +29,7 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
 // extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'dayHours', 'lateHours', 'authApp', 'extraClients'];
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'dayHours', 'noLateTag', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
 let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
 const clientRateOf = (key) => {
@@ -259,7 +259,7 @@ function openJobEditor(va, job) {
   $('jobUsd').value = from.usdRate || '';
   $('jobStart').value = job ? job.startDate : '';
   $('jobDayHours').value = job && job.dayHours !== 8 ? job.dayHours : '';
-  $('jobLateHours').value = job && job.lateHours !== job.dayHours ? job.lateHours : '';
+  $('jobNoLateTag').checked = Boolean(job?.noLateTag);
   $('jobDialog').showModal();
   $('jobClient').focus();
 }
@@ -285,7 +285,7 @@ $('jobForm').onsubmit = async (e) => {
     usdRate: round3(Number($('jobUsd').value) || 0),
     startDate: $('jobStart').value,
     dayHours: Number($('jobDayHours').value) || 8,
-    lateHours: Number($('jobLateHours').value) || null,
+    noLateTag: $('jobNoLateTag').checked,
   };
   if (!(fields.phpRate > 0) && va.role === 'va'
     && !confirm(`${va.name} has no PHP hourly rate for ${clientName}, so payslips for it will show ₱0.00. Save anyway?`)) return;
@@ -340,7 +340,7 @@ function openVaEditor(va) {
   $('vaUsd').value = va.usdRate ?? '';
   $('vaStart').value = va.startDate ?? '';
   $('vaDayHours').value = va.dayHours && Number(va.dayHours) !== 8 ? va.dayHours : '';
-  $('vaLateHours').value = va.lateHours && Number(va.lateHours) !== (Number(va.dayHours) || 8) ? va.lateHours : '';
+  $('vaNoLateTag').checked = Boolean(va.noLateTag);
   $('vaRole').value = va.role;
   $('vaAuthApp').checked = va.authApp === true;
   $('vaProfile').replaceChildren(el('dd', { className: 'muted', textContent: 'Loading...' }));
@@ -408,7 +408,7 @@ $('vaForm').onsubmit = async (e) => {
     usdRate: round3(Number($('vaUsd').value) || 0),
     startDate: $('vaStart').value,
     dayHours: Number($('vaDayHours').value) || 8,
-    lateHours: Number($('vaLateHours').value) || null,
+    noLateTag: $('vaNoLateTag').checked,
     authApp: $('vaAuthApp').checked,
     extraClients: vas.get(editingVa.email)?.extraClients, // other clients are edited on their own rows; keep them
   };
