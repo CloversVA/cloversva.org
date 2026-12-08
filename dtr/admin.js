@@ -1,5 +1,5 @@
 import {
-  Timestamp, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
+  Timestamp, collection, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
@@ -29,8 +29,19 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
 // extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'endDate', 'noHolidayPay', 'authApp', 'extraClients'];
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
+// Extra details per VA that are not on their allowed/{email} record (the database rules only allow certain fields there):
+// endDates: { email: last working day } for deactivated VAs; noHolidayPay: { email: [US holiday days not paid to them] }.
+// They are merged into the records in `vas`, as endDate and noHolidayPay, and never written back to allowed/.
+const VA_EXTRAS_DOC = () => doc(db, 'settings', 'vaExtras');
+let vaExtras = {};
+let allowedRecords = [];
+function setVas() {
+  vas = new Map(allowedRecords.map((r) => [r.email, {
+    ...r, endDate: vaExtras.endDates?.[r.email] ?? '', noHolidayPay: vaExtras.noHolidayPay?.[r.email] ?? [],
+  }]));
+}
 let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
 const clientRateOf = (key) => {
   const saved = clientRates[key];
@@ -39,7 +50,7 @@ const clientRateOf = (key) => {
 const pick = (o) => Object.fromEntries(VA_FIELDS.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 
 let me = null;
-let vas = new Map(); // email -> allowed record, kept live
+let vas = new Map(); // email -> allowed record (plus settings/vaExtras), kept live
 
 // Jobs: one per VA per client (see clients.js).
 const allJobs = () => [...vas.values()].flatMap(jobsOf);
@@ -62,7 +73,8 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'requests'), renderRequests, showError));
 
   track(onSnapshot(collection(db, 'allowed'), (snap) => {
-    vas = new Map(snap.docs.map((d) => [d.id, { email: d.id, ...d.data() }]));
+    allowedRecords = snap.docs.map((d) => ({ email: d.id, ...d.data() }));
+    setVas();
     renderVas();
     renderNow(); // names and clients on "On the clock" come from these records
     setFileAudience([...vas.values()]);
@@ -84,6 +96,11 @@ export function startAdmin(signedIn, track) {
     refreshLeave();
   }, showError));
 
+  track(onSnapshot(VA_EXTRAS_DOC(), (snap) => {
+    vaExtras = snap.exists() ? snap.data() : {};
+    setVas();
+    renderVas();
+  }, (err) => { console.warn('Could not load settings/vaExtras.', err); }));
   track(onSnapshot(CLIENT_RATES_DOC(), (snap) => {
     clientRates = snap.exists() ? (snap.data().rates ?? {}) : {};
     renderInvoiceRates();
@@ -283,14 +300,19 @@ $('endForm').onsubmit = async (e) => {
   e.preventDefault();
   if (!ending || !$('endDate').value) return;
   try {
-    await setDoc(doc(db, 'allowed', ending.email), pick({ ...vas.get(ending.email), active: false, endDate: $('endDate').value }));
+    const b = writeBatch(db);
+    b.set(doc(db, 'allowed', ending.email), pick({ ...vas.get(ending.email), active: false }));
+    b.set(VA_EXTRAS_DOC(), { endDates: { [ending.email]: $('endDate').value } }, { merge: true });
+    await b.commit();
     $('endDialog').close();
   } catch (err) { showError(err); }
 };
 function reactivate(va) {
   if (!confirm(`Reactivate ${va.name}? They can sign in again, and their last working day is cleared.`)) return;
-  const { endDate, ...rest } = vas.get(va.email);
-  setDoc(doc(db, 'allowed', va.email), pick({ ...rest, active: true })).catch(showError);
+  const b = writeBatch(db);
+  b.set(doc(db, 'allowed', va.email), pick({ ...vas.get(va.email), active: true }));
+  b.set(VA_EXTRAS_DOC(), { endDates: { [va.email]: deleteField() } }, { merge: true });
+  b.commit().catch(showError);
 }
 // Still working on some day of from..to: active, or deactivated with a last day on or after from.
 const workedIn = (va, from) => Boolean(va) && (va.active !== false || (va.endDate && va.endDate >= from));
@@ -427,8 +449,6 @@ $('vaForm').onsubmit = async (e) => {
     name: $('vaName').value.trim(),
     role: $('vaRole').value,
     active: editingVa.active,
-    endDate: vas.get(editingVa.email)?.endDate, // a deactivated VA's last working day; kept
-    noHolidayPay: vas.get(editingVa.email)?.noHolidayPay, // holidays not paid to them (Payroll > Details); kept
     clientName: $('vaClient').value.trim(),
     position: $('vaPosition').value.trim(),
     phpRate: round2(Number($('vaPhp').value) || 0),
@@ -1006,13 +1026,21 @@ async function setHolidayPay(slip, day, pay, name = '') {
   const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
   const skipped = new Set(va.noHolidayPay ?? []);
   if (pay) skipped.delete(day); else skipped.add(day);
+  // Saved one after the other, so a refusal from the database rules says which part was refused.
   try {
-    const b = writeBatch(db);
-    b.set(doc(db, 'allowed', va.email), pick({ ...va, noHolidayPay: [...skipped].sort() }));
-    b.set(slipRef(slip), { ...slip, days, hours, amount: round2(hours * (slip.phpRate || 0)), ...stamp() });
-    await b.commit();
-    await loadPayroll();
-  } catch (err) { showError(err); }
+    await setDoc(VA_EXTRAS_DOC(), { noHolidayPay: { [va.email]: [...skipped].sort() } }, { merge: true });
+  } catch (err) {
+    alert('Not saved: the database rules do not let admins save settings/vaExtras. Send your developer this message.');
+    console.warn(err); return;
+  }
+  try {
+    await setDoc(slipRef(slip), { ...slip, days, hours, amount: round2(hours * (slip.phpRate || 0)), ...stamp() });
+  } catch (err) {
+    alert('The holiday choice was saved, but the payslip was not updated: the database rules refused the payslip. '
+      + 'Send your developer this message (the payslip now also stores the signature and time zone).');
+    console.warn(err);
+  }
+  await loadPayroll().catch(showError);
 }
 
 async function saveSlip(slip) {
