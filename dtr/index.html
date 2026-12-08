@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=33">
-  <script type="module" src="app.js?v=63"></script>
+  <script type="module" src="app.js?v=64"></script>
 </head>
 <body>
   <header class="topbar">
@@ -115,7 +115,7 @@
             </dl>
             <h3>Your clients and rates</h3>
             <div class="scroll"><table>
-              <thead><tr><th>Client</th><th>Position</th><th class="num">Rate (PHP/hr)</th><th class="num">USD/hr</th><th class="num">Hours so far</th><th class="num">Estimated pay</th></tr></thead>
+              <thead><tr><th>Client</th><th>Position</th><th class="num">Rate (PHP/hr)</th><th class="num usdCol">USD/hr</th><th class="num">Hours so far</th><th class="num">Estimated pay</th></tr></thead>
               <tbody id="myRateRows"></tbody>
             </table></div>
             <p class="muted">You are paid every two weeks, after the period ends. A shift still in progress counts once you clock out. Your day-by-day shifts are on the Time clock page.</p>
@@ -124,7 +124,7 @@
             <h2>My payslips</h2>
             <p class="muted">One payslip per client for each finished pay period. The PDF lists your hours for that client day by day (Eastern Time).</p>
             <div class="scroll"><table>
-              <thead><tr><th>Pay period</th><th>Client</th><th class="num">Hours</th><th class="num">Rate</th><th class="num">USD/hr</th><th class="num">Amount</th><th>Payout</th><th></th></tr></thead>
+              <thead><tr><th>Pay period</th><th>Client</th><th class="num">Hours</th><th class="num">Rate</th><th class="num usdCol">USD/hr</th><th class="num">Amount</th><th>Payout</th><th></th></tr></thead>
               <tbody id="myPayslipRows"></tbody>
             </table></div>
             <p id="myPayslipsEmpty" class="muted">No payslips yet. They appear here once your admin prepares payroll.</p>
@@ -138,7 +138,7 @@
               <dt>Client / clinic / company</dt><dd id="pClient"></dd>
               <dt>Position</dt><dd id="pPosition"></dd>
               <dt>Hourly rate</dt><dd id="pRate"></dd>
-              <dt>USD rate</dt><dd id="pUsdRate"></dd>
+              <dt class="usdCol">USD rate</dt><dd id="pUsdRate" class="usdCol"></dd>
               <dt>Start date</dt><dd id="pStart"></dd>
             </dl>
             <p class="muted">Ask your admin if any of these are wrong.</p>

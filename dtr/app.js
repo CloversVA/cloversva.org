@@ -186,6 +186,7 @@ let openShift = null; // { entryId, since: Date } while on the clock
 
 // A VA can have more than one client under the same email (see clients.js); each has its own position and rates.
 const myJobs = () => jobsOf(me);
+const hasUsd = () => myJobs().some((j) => j.usdRate);
 // One value per client, labelled with the client when there is more than one.
 function perClient(show, none) {
   const jobs = myJobs();
@@ -199,7 +200,9 @@ function renderMe() {
   $('pClient').textContent = myJobs().map((j) => j.clientName).filter(Boolean).join(', ') || 'Not assigned yet';
   $('pPosition').textContent = perClient((j) => j.position, 'Not set');
   $('pRate').textContent = perClient((j) => (j.phpRate ? `${formatPhp(j.phpRate)} per hour` : ''), 'Not set');
-  $('pUsdRate').textContent = perClient((j) => (j.usdRate ? `${formatUsd(j.usdRate)} per hour` : ''), 'Not set');
+  $('pUsdRate').textContent = perClient((j) => (j.usdRate ? `${formatUsd(j.usdRate)} per hour` : ''), '-');
+  // Most clients are paid in pesos only (Trust Home Care is billed in USD), so USD rates show only for a VA who has one.
+  document.querySelectorAll('.usdCol').forEach((x) => { x.hidden = !hasUsd(); });
   $('pStart').textContent = perClient((j) => (j.startDate ? fmtDay(j.startDate) : ''), 'Not set');
   fillClockClients();
   renderCurrentPeriod();
@@ -221,6 +224,9 @@ function fillClockClients() {
 $('clockClient').onchange = () => { try { localStorage.setItem(CLOCK_CLIENT_KEY, $('clockClient').value); } catch { /* not saved: fine */ } };
 const clockInClient = () => (myJobs().length > 1 ? $('clockClient').value : me.clientName ?? '');
 
+// The USD/hr cell for a client: "-" for clients paid in pesos only, and no cell at all when none of my clients has a USD rate.
+const usdCell = (job) => (hasUsd() ? [numCell(job.usdRate ? formatUsd(job.usdRate) : '-')] : []);
+
 // Payslip rows. Payslips don't store a USD rate, so the VA's current USD rate is shown.
 let mySlips = null;
 function renderPayslips() {
@@ -229,7 +235,6 @@ function renderPayslips() {
   $('myPayslipRows').replaceChildren(...mySlips.map((s) => {
     const job = myJobs().find((j) => (s.key ?? me.email) === j.key) ?? myJobs()[0]; // the client this payslip is for
     const clientName = s.clientName || job.clientName || '';
-    const usd = job.usdRate ? formatUsd(job.usdRate) : '-';
     const btn = el('button', { textContent: 'Payslip PDF' });
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
@@ -241,7 +246,7 @@ function renderPayslips() {
       : el('span', { className: 'pill pending', textContent: 'Pending' });
     const period = `${fmtDay(s.periodStart)} to ${fmtDay(s.periodEnd)}`;
     return el('tr', {}, cell(period), cell(clientName || '-'), numCell(s.hours.toFixed(2)),
-      numCell(formatPhp(s.phpRate)), numCell(usd), numCell(formatPhp(s.amount)), cell(status), cell(btn));
+      numCell(formatPhp(s.phpRate)), ...usdCell(job), numCell(formatPhp(s.amount)), cell(status), cell(btn));
   }));
 }
 
@@ -263,7 +268,7 @@ function renderCurrentPeriod() {
     const pay = payFor(withOt.filter((x) => jobForClient(me, x.client).key === job.key), job.phpRate);
     hours += pay.hours; amount += pay.amount;
     return el('tr', {}, cell(job.clientName || 'Not assigned yet'), cell(job.position || '-'),
-      numCell(job.phpRate ? formatPhp(job.phpRate) : 'Not set yet'), numCell(job.usdRate ? formatUsd(job.usdRate) : 'Not set yet'),
+      numCell(job.phpRate ? formatPhp(job.phpRate) : 'Not set yet'), ...usdCell(job),
       numCell(pay.hours.toFixed(2)), numCell(job.phpRate ? formatPhp(pay.amount) : '-'));
   });
   $('myRateRows').replaceChildren(...rows);
