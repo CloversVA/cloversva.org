@@ -36,6 +36,17 @@ let me = null; // the signed-in person's allowed/{email} record, kept live
 let myBank = null;
 // The founder's signature for payslip PDFs: from settings/payCycle (a copy admins keep there) or settings/signature.
 let signatureUrl = null;
+// Fetched again when a payslip PDF is made, so it is there even if the first try had not finished or failed.
+// The copy in settings/payCycle first (VAs may read it), then settings/signature (admins may read it).
+async function loadSignature() {
+  if (signatureUrl) return signatureUrl;
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
+  const sig = cycle?.data()?.signature
+    || await getDoc(doc(db, 'settings', 'signature')).then((snap) => snap.data()?.dataUrl).catch(() => null);
+  if (!sig) console.warn('No signature found: upload one under Company details (admin).');
+  signatureUrl = sig || null;
+  return signatureUrl;
+}
 let myProfile = null;
 let unsubs = [];
 const track = (unsub) => unsubs.push(unsub);
@@ -238,8 +249,8 @@ function renderPayslips() {
     const btn = el('button', { textContent: 'Payslip PDF' });
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
-      const info = await payslipDayInfo(me.email, s.periodStart, s.periodEnd);
-      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
+      const [info, sig] = await Promise.all([payslipDayInfo(me.email, s.periodStart, s.periodEnd), loadSignature()]);
+      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, sig, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })
