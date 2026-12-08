@@ -38,10 +38,10 @@ export function jobForClient(va, client) {
   return jobs.find((j) => !j.first && client && j.clientName === client) ?? jobs[0];
 }
 
-// VAs whose every shift counts for all of their clients at once (no client to pick at clock-in): each client's payslip
-// and invoice includes all their hours. By name.
-const SHARED_SHIFTS = /rena\s*may|jean\s*leslie/i; // Rena May Nebrida; Jean Leslie Rutaquio
-export const sharesShifts = (va) => SHARED_SHIFTS.test(va?.name || '');
+// Every VA's shifts count for all of their clients at once (no client to pick at clock-in): each client's payslip and
+// invoice includes all their hours, at that client's rates and on that client's pay dates. (First asked for Rena May
+// Nebrida and Jean Leslie Rutaquio, then for every VA.) Kept as a function so it could be limited again.
+export const sharesShifts = (va) => Boolean(va);
 
 // The jobs a shift counts toward: all of the VA's jobs if they share shifts, otherwise the one for the shift's client.
 export function jobsForShift(va, client) {
