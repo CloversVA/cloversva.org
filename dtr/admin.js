@@ -978,11 +978,11 @@ $('payCreateBtn').onclick = async () => {
   try {
     const [shifts, holidays] = await Promise.all([fetchShifts(from, to), usWeekdayHolidays(from, to)]);
     // One payslip per VA per client per period: a VA with two clients gets one for each, at that client's PHP rate.
-    // Skip any that already have a payslip covering any of these days.
+    // Skip only those that already have a payslip for this exact period. Payslips with other dates are not checked:
+    // VAs often have two or more clients paid on different dates, so their payslips' dates overlap on purpose.
     const all = (await getDocs(collection(db, 'payslips'))).docs.map((d) => d.data());
     const period = { start: from, end: to };
     const have = new Set(all.filter((x) => x.periodStart === from).map(slipKey));
-    const overlapping = new Set(all.filter((x) => x.periodStart !== from && periodsOverlap(period, { start: x.periodStart, end: x.periodEnd })).map(slipKey));
     const byJob = new Map();
     const otherSchedule = new Set(); // VAs whose client is paid on different dates: their payslips are made from that client's list
     for (const s of shifts) {
@@ -1001,7 +1001,7 @@ $('payCreateBtn').onclick = async () => {
     let made = 0;
     for (const [key, theirs] of byJob) {
       const job = jobByKey(key);
-      if (!job || have.has(key) || overlapping.has(key)) continue;
+      if (!job || have.has(key)) continue;
       if (!isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) { otherSchedule.add(job.clientName || 'No client'); continue; }
       const { hours, amount, days } = payWithHolidays(theirs, job.phpRate, job, holidays);
       if (hours === 0) continue;
@@ -1013,12 +1013,7 @@ $('payCreateBtn').onclick = async () => {
     }
     if (made) await b.commit();
     await loadPayroll();
-    const skipped = [...overlapping].map((k) => {
-      const job = jobByKey(k);
-      return job ? `${job.name}${jobsOf(vas.get(job.email)).length > 1 ? ` (${job.clientName})` : ''}` : k;
-    });
     alert(`${made} payslip${made === 1 ? '' : 's'} created.`
-      + (skipped.length ? ` Skipped ${skipped.join(', ')}: they already have a payslip covering some of these days.` : '')
       + (otherSchedule.size ? ` Not made for ${[...otherSchedule].join(', ')}: this is not one of their pay periods. Pick that client under Client to see theirs.` : '')
       + (openCount ? ` ${openCount} shift(s) in this period are still open and were not counted; close them, then use "Recount hours".` : ''));
   } catch (err) { showError(err); }
