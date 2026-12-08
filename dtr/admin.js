@@ -4,7 +4,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, withJobChanges,
-} from './clients.js?v=5';
+} from './clients.js?v=6';
 import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=31';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
@@ -29,7 +29,7 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
 // extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'dayHours', 'noLateTag', 'authApp', 'extraClients'];
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
 let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
 const clientRateOf = (key) => {
@@ -258,8 +258,6 @@ function openJobEditor(va, job) {
   $('jobPhp').value = from.phpRate || '';
   $('jobUsd').value = from.usdRate || '';
   $('jobStart').value = job ? job.startDate : '';
-  $('jobDayHours').value = job && job.dayHours !== 8 ? job.dayHours : '';
-  $('jobNoLateTag').checked = Boolean(job?.noLateTag);
   $('jobDialog').showModal();
   $('jobClient').focus();
 }
@@ -284,8 +282,6 @@ $('jobForm').onsubmit = async (e) => {
     phpRate: round2(Number($('jobPhp').value) || 0),
     usdRate: round3(Number($('jobUsd').value) || 0),
     startDate: $('jobStart').value,
-    dayHours: Number($('jobDayHours').value) || 8,
-    noLateTag: $('jobNoLateTag').checked,
   };
   if (!(fields.phpRate > 0) && va.role === 'va'
     && !confirm(`${va.name} has no PHP hourly rate for ${clientName}, so payslips for it will show ₱0.00. Save anyway?`)) return;
@@ -339,8 +335,6 @@ function openVaEditor(va) {
   $('vaPhp').value = va.phpRate ?? '';
   $('vaUsd').value = va.usdRate ?? '';
   $('vaStart').value = va.startDate ?? '';
-  $('vaDayHours').value = va.dayHours && Number(va.dayHours) !== 8 ? va.dayHours : '';
-  $('vaNoLateTag').checked = Boolean(va.noLateTag);
   $('vaRole').value = va.role;
   $('vaAuthApp').checked = va.authApp === true;
   $('vaProfile').replaceChildren(el('dd', { className: 'muted', textContent: 'Loading...' }));
@@ -407,8 +401,6 @@ $('vaForm').onsubmit = async (e) => {
     phpRate: round2(Number($('vaPhp').value) || 0),
     usdRate: round3(Number($('vaUsd').value) || 0),
     startDate: $('vaStart').value,
-    dayHours: Number($('vaDayHours').value) || 8,
-    noLateTag: $('vaNoLateTag').checked,
     authApp: $('vaAuthApp').checked,
     extraClients: vas.get(editingVa.email)?.extraClients, // other clients are edited on their own rows; keep them
   };
