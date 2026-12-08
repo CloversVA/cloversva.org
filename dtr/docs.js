@@ -94,7 +94,7 @@ const footer = footerFor(COMPANY.email);
 // payslipDays returns the tagged day list (also used by the Details list in VA invoices); dailyTable prints it.
 const FULL_DAY_HOURS = 8;
 
-export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', lateHours = FULL_DAY_HOURS } = {}) {
+export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', endDate = '', lateHours = FULL_DAY_HOURS } = {}) {
   const rows = new Map((slip.days ?? []).map((x) => [x.day, x.holiday
     ? { hours: x.hours, tag: `Paid US holiday: ${x.holiday}`, kind: 'leave', paidHoliday: true }
     : { hours: x.hours, tag: '' }]));
@@ -108,6 +108,7 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', 
       const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
       if (weekday === 0 || weekday === 6 || rows.has(day)) continue;
       if (startDate && day < startDate) { rows.set(day, { hours: 0, tag: 'Before start date', kind: 'before' }); continue; }
+      if (endDate && day > endDate) { rows.set(day, { hours: 0, tag: 'After last day', kind: 'before' }); continue; }
       if (holidayOn.has(day)) { rows.set(day, { hours: 0, tag: `Holiday: ${holidayOn.get(day)}`, kind: 'leave' }); holidayCount += 1; }
       else { rows.set(day, { hours: 0, tag: 'No clock-in', kind: 'absent' }); absent += 1; }
     }
@@ -136,12 +137,13 @@ function dailyTable(slip, info = {}) {
     absent ? `Days with no clock-in: <b>${absent}</b>` : '',
     holidayCount ? `Holidays with no clock-in: <b>${holidayCount}</b>` : '',
   ].filter(Boolean);
-  return `<p class="label">Daily hours (Eastern Time)</p>
+  return `<p class="label">Daily hours (${slip.timeZone === 'America/Chicago' ? 'Central Time' : 'Eastern Time'})</p>
 <table class="grid">
   <thead><tr><th>Date</th><th class="num">Hours (H:MM)</th><th>Note</th></tr></thead>
   <tbody>${list.map((r) => `<tr${r.tag ? ` class="${r.kind}"` : ''}><td>${esc(longDate(fromDay(r.day)))}</td>
     <td class="num">${r.hours ? esc(hmFromHours(r.hours)) : '-'}</td><td>${r.tag ? `<span class="tag">${esc(r.tag)}</span>` : ''}</td></tr>`).join('')}</tbody>
 </table>
+${info.endDate && info.endDate <= slip.periodEnd ? `<p>Last working day: <b>${esc(longDate(fromDay(info.endDate)))}</b>. Weekdays after it are marked "After last day" and not paid.</p>` : ''}
 ${startsLate(slip, startDate) ? `<p>Start date: <b>${esc(longDate(fromDay(startDate)))}</b>. Weekdays before it are marked "Before start date", not "No clock-in".</p>` : ''}
 ${notes.length ? `<p>${notes.join(' &middot; ')}. These days have no clocked hours, so they are not counted in the hours or amount above.</p>` : ''}
 ${paidHolidays ? `<p>US holidays on weekdays, paid as a full shift: <b>${paidHolidays}</b>. Their hours are included above.</p>` : ''}

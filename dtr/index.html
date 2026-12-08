@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=34">
-  <script type="module" src="app.js?v=78"></script>
+  <script type="module" src="app.js?v=82"></script>
 </head>
 <body>
   <header class="topbar">
@@ -122,7 +122,7 @@
           </div>
           <div class="card">
             <h2>My payslips</h2>
-            <p class="muted">One payslip per client for each finished pay period. The PDF lists your hours for that client day by day (Eastern Time).</p>
+            <p class="muted">One payslip per client for each finished pay period. The PDF lists your hours for that client day by day (Central Time for Good Life and SOS Care Now, Eastern Time for other clients).</p>
             <div class="scroll"><table>
               <thead><tr><th>Pay period</th><th>Client</th><th class="num">Hours</th><th class="num">Rate</th><th class="num usdCol">USD/hr</th><th class="num">Amount</th><th>Payout</th><th></th></tr></thead>
               <tbody id="myPayslipRows"></tbody>
@@ -602,6 +602,19 @@
       <div class="row">
         <button class="primary" value="save">Save</button>
         <button type="button" id="jobCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="endDialog">
+    <form id="endForm" method="dialog">
+      <h2>Deactivate <span id="endDialogName"></span></h2>
+      <p class="muted">They can no longer sign in. Their last pay period's payslip still counts every day up to and including their last day,
+        and invoices for that period still include them. Days after it are marked "After last day".</p>
+      <label>Last working day <input id="endDate" type="date" required></label>
+      <div class="row">
+        <button class="primary" value="save">Deactivate</button>
+        <button type="button" id="endCancel">Cancel</button>
       </div>
     </form>
   </dialog>

@@ -11,7 +11,8 @@ const NO_LATE_TAG = /roan\s*fhaye/i;
 export function jobsOf(va) {
   if (!va) return [];
   const roan = NO_LATE_TAG.test(va.name || '');
-  const base = { email: va.email, name: va.name, role: va.role, active: va.active };
+  // endDate: a deactivated VA's last working day (YYYY-MM-DD), set when they were deactivated.
+  const base = { email: va.email, name: va.name, role: va.role, active: va.active, endDate: va.endDate || '' };
   const job = (key, x, extraId = null) => ({
     ...base, key, extraId, first: !extraId,
     clientName: x.clientName || '', position: x.position || '', phpRate: Number(x.phpRate) || 0, usdRate: Number(x.usdRate) || 0,
@@ -47,6 +48,11 @@ const OWN_SCHEDULES = [
   { match: /good\s*life/i, schedule: { anchor: '2026-11-22' } }, // every 14 days from 11/22/2026 (11/22 to 12/05, 12/06 to 12/19...)
   { match: /sos\s*care\s*now/i, schedule: { semimonthly: true } }, // twice a month: 1st to 15th, 16th to the end of the month
 ];
+
+// Time zone a client's payslips and invoices count days in. Good Life and SOS Care Now are on US Central Time;
+// every other client on US Eastern Time (the business time zone).
+const CENTRAL_TIME = /good\s*life|sos\s*care\s*now/i;
+export const timeZoneOf = (clientName) => (CENTRAL_TIME.test(clientName || '') ? 'America/Chicago' : 'America/New_York');
 
 // A client's pay schedule: { anchor: 'YYYY-MM-DD' } for 14-day periods from that day, or { semimonthly: true }.
 export function payScheduleOf(clientName, companyAnchor) {
