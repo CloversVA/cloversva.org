@@ -4,8 +4,8 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
-} from './clients.js?v=9';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=34';
+} from './clients.js?v=10';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=35';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=36';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=37';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -834,9 +834,10 @@ function saveJobRates(b, changes) {
   }
   for (const [email, record] of records) b.set(doc(db, 'allowed', email), pick(record));
 }
-// Added to every payslip write. The founder's signature is copied onto the payslip so a VA's own payslip PDF
-// (My payslips) shows it too: VAs can read their payslips but not settings/signature.
-const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp(), ...(signatureUrl ? { signature: signatureUrl } : {}) });
+// Added to every payslip write. Only the fields the database rules allow on a payslip are saved: the time zone is worked
+// out from the client (timeZoneOf) and the signature is read from settings, so neither is stored on the payslip.
+const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp() });
+const slipFields = ({ signature, timeZone, ...rest }) => rest; // drops fields an earlier version added
 
 let paySlips = [];
 let otherSlips = []; // payslips with other dates that share days with the period picked (e.g. made before a client's pay dates changed)
@@ -894,7 +895,7 @@ $('payRateForm').onsubmit = async (e) => {
   button.disabled = true;
   try {
     const b = writeBatch(db);
-    for (const slip of pending) b.set(slipRef(slip), { ...slip, phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
+    for (const slip of pending) b.set(slipRef(slip), { ...slipFields(slip), phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
     saveJobRates(b, pending.map((slip) => [slipKey(slip), { phpRate: rate }]));
     await b.commit();
     await loadPayroll();
@@ -929,7 +930,7 @@ $('payFxForm').onsubmit = async (e) => {
   try {
     const b = writeBatch(db);
     const rateOf = (slip) => round2(usdOf(slip) * fx);
-    for (const slip of withUsd) b.set(slipRef(slip), { ...slip, phpRate: rateOf(slip), amount: round2(slip.hours * rateOf(slip)), ...stamp() });
+    for (const slip of withUsd) b.set(slipRef(slip), { ...slipFields(slip), phpRate: rateOf(slip), amount: round2(slip.hours * rateOf(slip)), ...stamp() });
     saveJobRates(b, withUsd.map((slip) => [slipKey(slip), { phpRate: rateOf(slip) }]));
     await b.commit();
     try { localStorage.setItem(FX_KEY, String(fx)); } catch { /* not saved: fine */ }
@@ -1034,10 +1035,10 @@ async function setHolidayPay(slip, day, pay, name = '') {
     console.warn(err); return;
   }
   try {
-    await setDoc(slipRef(slip), { ...slip, days, hours, amount: round2(hours * (slip.phpRate || 0)), ...stamp() });
+    await setDoc(slipRef(slip), { ...slipFields(slip), days, hours, amount: round2(hours * (slip.phpRate || 0)), ...stamp() });
   } catch (err) {
     alert('The holiday choice was saved, but the payslip was not updated: the database rules refused the payslip. '
-      + 'Send your developer this message (the payslip now also stores the signature and time zone).');
+      + 'Send your developer this message.');
     console.warn(err);
   }
   await loadPayroll().catch(showError);
@@ -1045,7 +1046,7 @@ async function setHolidayPay(slip, day, pay, name = '') {
 
 async function saveSlip(slip) {
   try {
-    await setDoc(slipRef(slip), { ...slip, ...stamp() });
+    await setDoc(slipRef(slip), { ...slipFields(slip), ...stamp() });
     await loadPayroll();
   } catch (err) { showError(err); }
 }
@@ -1111,7 +1112,7 @@ $('payCreateBtn').onclick = async () => {
       if (hours === 0) continue;
       b.set(doc(db, 'payslips', slipId(from, key)), {
         email: job.email, ...(job.first ? {} : { key }), name: job.name, clientName: job.clientName, position: job.position,
-        periodStart: from, periodEnd: to, timeZone, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
+        periodStart: from, periodEnd: to, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
       });
       made += 1;
     }
@@ -1163,7 +1164,7 @@ $('payAllPaidBtn').onclick = async () => {
   try {
     const b = writeBatch(db);
     const paidAt = Timestamp.now();
-    for (const slip of pending) b.set(slipRef(slip), { ...slip, status: 'paid', paidAt, ...stamp() });
+    for (const slip of pending) b.set(slipRef(slip), { ...slipFields(slip), status: 'paid', paidAt, ...stamp() });
     await b.commit();
     await loadPayroll();
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -1194,7 +1195,7 @@ $('payRecountBtn').onclick = async () => {
       const timeZone = timeZoneOf(slip.clientName);
       const { hours, amount, days } = payWithHolidays(theirs, slip.phpRate || 0, jobByKey(slipKey(slip)), holidays,
         { tz: timeZone, from: slip.periodStart, to: slip.periodEnd });
-      b.set(slipRef(slip), { ...slip, timeZone, hours, amount, days, ...stamp() });
+      b.set(slipRef(slip), { ...slipFields(slip), hours, amount, days, ...stamp() });
       changed += 1;
     }
     if (changed) await b.commit();
@@ -1224,7 +1225,7 @@ async function loadCompany() {
 $('payCycleForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    await setDoc(doc(db, 'settings', 'payCycle'), { anchor: $('coPayAnchor').value });
+    await setDoc(doc(db, 'settings', 'payCycle'), { anchor: $('coPayAnchor').value }, { merge: true });
     payAnchor = $('coPayAnchor').value;
     fillPayPeriods();
     $('payCycleNote').textContent = 'Saved. Pay periods now start from this date.';
@@ -1265,6 +1266,14 @@ async function loadSignature() {
   $('sigPreview').src = signatureUrl ?? '';
   show('sigPreview', !!signatureUrl);
   show('sigNone', !signatureUrl);
+  // VAs can't read settings/signature, but they can read settings/payCycle, so a copy is kept there for the
+  // payslip PDFs they download from My payslips. Best effort: if the rules refuse it, their copy prints unsigned.
+  if (!signatureUrl) return;
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
+  if (cycle?.data()?.signature !== signatureUrl) {
+    await setDoc(doc(db, 'settings', 'payCycle'), { signature: signatureUrl }, { merge: true })
+      .catch((err) => console.warn('Could not copy the signature for VAs.', err));
+  }
 }
 
 // Shrinks an uploaded image to at most 600px wide so it fits in the database.
