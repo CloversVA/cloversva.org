@@ -38,13 +38,20 @@ let myBank = null;
 let signatureUrl = null;
 // Fetched again when a payslip PDF is made, so it is there even if the first try had not finished or failed.
 // The copy in settings/payCycle first (VAs may read it), then settings/signature (admins may read it).
+let signatureProblem = '';
 async function loadSignature() {
   if (signatureUrl) return signatureUrl;
-  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
-  const sig = cycle?.data()?.signature
-    || await getDoc(doc(db, 'settings', 'signature')).then((snap) => snap.data()?.dataUrl).catch(() => null);
-  if (!sig) console.warn('No signature found: upload one under Company details (admin).');
+  const problems = [];
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch((err) => { problems.push(`payCycle: ${err.code || err.message}`); return null; });
+  let sig = cycle?.data()?.signature;
+  if (!sig) {
+    if (cycle) problems.push('payCycle: no signature copy');
+    const snap = await getDoc(doc(db, 'settings', 'signature')).catch((err) => { problems.push(`signature: ${err.code || err.message}`); return null; });
+    sig = snap?.data()?.dataUrl;
+    if (snap && !sig) problems.push('signature: none saved');
+  }
   signatureUrl = sig || null;
+  signatureProblem = sig ? '' : problems.join('; ');
   return signatureUrl;
 }
 let myProfile = null;
@@ -250,6 +257,8 @@ function renderPayslips() {
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
       const [info, sig] = await Promise.all([payslipDayInfo(me.email, s.periodStart, s.periodEnd), loadSignature()]);
+      // Says why when the founder's signature could not be loaded, so it can be fixed (usually a database rule).
+      if (!sig) alert(`This payslip will print without the founder's signature: it could not be loaded (${signatureProblem || 'unknown'}). Please tell your admin.`);
       openDocument(payslipHtml({ ...s, clientName, fullName: myProfile?.fullName, paidAt: asDate(s.paidAt) }, myBank, sig, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
     };
     const status = s.status === 'paid'
