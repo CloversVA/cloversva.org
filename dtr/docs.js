@@ -193,10 +193,8 @@ ${footer}`);
 
 // The client's copy of one payslip: the VA's hours day by day at their USD billing rate. Never shows PHP pay or bank details.
 // slip: payslip doc data; usdRate: the VA's current USD rate; signatureUrl: the founder's signature or null.
-export function clientPayrollHtml(fullSlip, usdRate, signatureUrl = null, info = {}) {
-  // Paid US holidays are paid to the VA but not billed to the client, so the client copy leaves them out (like invoices).
-  const holidayHours = (fullSlip.days ?? []).filter((d) => d.holiday).reduce((sum, d) => sum + d.hours, 0);
-  const slip = holidayHours ? { ...fullSlip, hours: round2(fullSlip.hours - holidayHours), days: fullSlip.days.filter((d) => !d.holiday) } : fullSlip;
+// Paid US holidays are billed to the client too, so they are in the hours and the day list like on the VA's payslip.
+export function clientPayrollHtml(slip, usdRate, signatureUrl = null, info = {}) {
   const amount = round3(slip.hours * usdRate);
   return page(`Hours ${slip.periodStart} ${slip.name}`, `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">

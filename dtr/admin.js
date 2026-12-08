@@ -5,17 +5,17 @@ import {
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, withJobChanges,
 } from './clients.js?v=3';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=28';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=29';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
 import { db } from './firebase.js?v=2';
 import {
-  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, invoiceLines, matchesName,
+  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, matchesName,
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=30';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=31';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -1253,11 +1253,18 @@ $('invForm').onsubmit = async (e) => {
   const client = $('invClient').value;
   if (!client) { alert('Assign a client to a VA first (Employee demographics > Edit).'); return; }
   try {
-    const shifts = (await fetchShifts($('invFrom').value, $('invTo').value)).filter((s) => s.client === client);
-    const lines = invoiceLines(shifts).map((l) => {
-      const job = jobForClient(vas.get(l.email), client); // this VA's details for this client
-      return { ...l, name: job?.name ?? l.email, position: job?.position ?? '', usdRate: job ? clientRateOf(job.key) : 0 };
-    }).sort((a, b) => a.name.localeCompare(b.name));
+    const [all, holidays] = await Promise.all([fetchShifts($('invFrom').value, $('invTo').value), usWeekdayHolidays($('invFrom').value, $('invTo').value)]);
+    const shifts = all.filter((s) => s.client === client);
+    // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
+    // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
+    const emails = new Set([...shifts.map((s) => s.email),
+      ...allJobs().filter((j) => j.active && j.clientName === client).map((j) => j.email)]);
+    const lines = [...emails].map((email) => {
+      const job = jobForClient(vas.get(email), client); // this VA's details for this client
+      const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
+      const { hours } = payWithHolidays(shifts.filter((s) => s.email === email), 0, job, forThisClient ? holidays : []);
+      return { email, hours, name: job?.name ?? email, position: job?.position ?? '', usdRate: job ? clientRateOf(job.key) : 0 };
+    }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
     openDocument(invoiceHtml({
       clientName: client, periodStart: $('invFrom').value, periodEnd: $('invTo').value, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`), lines, signatureUrl,
     }));
