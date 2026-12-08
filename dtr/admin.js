@@ -173,6 +173,12 @@ function renderRequests(snap) {
   }));
 }
 
+// Trust Home Care is billed in USD; every other client is paid in pesos, so their rows show the PHP rate.
+const billedInUsd = (clientName) => /trust\s*home\s*care/i.test(clientName || '');
+const rateText = (job) => (billedInUsd(job.clientName)
+  ? (job.usdRate ? `${formatUsd(job.usdRate)}/hr` : '')
+  : (job.phpRate ? `${formatPhp(job.phpRate)}/hr` : ''));
+
 // One row per VA per client: a VA with two clients under the same email has two rows, both with that email.
 function renderVas() {
   const rows = [...vas.values()].sort((a, b) => a.name.localeCompare(b.name)).flatMap(jobsOf);
@@ -181,7 +187,7 @@ function renderVas() {
     const self = va.email === me.email;
     const locked = { disabled: self, title: self ? 'Another admin has to edit your own record' : '' };
     const who = el('div', {}, el('div', { textContent: va.name }), el('div', { className: 'muted', textContent: va.email }));
-    const cells = [cell(who), cell(job.clientName), cell(job.position), numCell(job.usdRate ? formatUsd(job.usdRate) : ''),
+    const cells = [cell(who), cell(job.clientName), cell(job.position), numCell(rateText(job)),
       cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated')];
     if (!job.first) {
       const edit = el('button', { textContent: 'Edit', ...locked });
