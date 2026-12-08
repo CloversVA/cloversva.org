@@ -5,7 +5,7 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=69';
+import { startAdmin } from './admin.js?v=70';
 import { jobForClient, jobsOf, payScheduleOf, schedulePeriods, timeZoneOf } from './clients.js?v=8';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
@@ -34,7 +34,7 @@ function renderMine() {
 
 let me = null; // the signed-in person's allowed/{email} record, kept live
 let myBank = null;
-// The founder's signature for payslip PDFs. VAs only get it if the database rules let them read settings/signature.
+// The founder's signature for payslip PDFs: saved on each payslip by payroll, or from settings/signature if the rules let VAs read it.
 let signatureUrl = null;
 let myProfile = null;
 let unsubs = [];
@@ -239,7 +239,7 @@ function renderPayslips() {
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
       const info = await payslipDayInfo(me.email, s.periodStart, s.periodEnd);
-      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
+      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, s.signature || signatureUrl, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })

@@ -813,7 +813,9 @@ function saveJobRates(b, changes) {
   }
   for (const [email, record] of records) b.set(doc(db, 'allowed', email), pick(record));
 }
-const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp() });
+// Added to every payslip write. The founder's signature is copied onto the payslip so a VA's own payslip PDF
+// (My payslips) shows it too: VAs can read their payslips but not settings/signature.
+const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp(), ...(signatureUrl ? { signature: signatureUrl } : {}) });
 
 let paySlips = [];
 let otherSlips = []; // payslips with other dates that share days with the period picked (e.g. made before a client's pay dates changed)
