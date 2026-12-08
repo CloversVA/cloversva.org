@@ -5,12 +5,12 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=80';
+import { startAdmin } from './admin.js?v=81';
 import { jobsForShift, jobsOf, payScheduleOf, schedulePeriods, sharesShifts, timeZoneOf } from './clients.js?v=15';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=42';
-import { coeHtml, payslipHtml } from './docs.js?v=40';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=43';
+import { coeHtml, payslipHtml } from './docs.js?v=41';
 import { auth, db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,
@@ -250,7 +250,7 @@ function renderPayslips() {
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
       const [info, sig] = await Promise.all([payslipDayInfo(me.email, s.periodStart, s.periodEnd), loadSignature()]);
-      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, sig, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
+      openDocument(payslipHtml({ ...s, clientName, fullName: myProfile?.fullName, paidAt: asDate(s.paidAt) }, myBank, sig, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })

@@ -5,7 +5,7 @@ import {
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
 } from './clients.js?v=15';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=40';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=41';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=42';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=43';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -808,6 +808,15 @@ $('editForm').onsubmit = async (e) => {
 // One payslip per VA per client per period. key: the job key (the email for a VA's first client, see clients.js).
 const slipId = (periodStart, key) => `${periodStart}_${key}`;
 const slipRef = (slip) => doc(db, 'payslips', slipId(slip.periodStart, slipKey(slip)));
+// A VA's full name from their personal information (for file names), or the name on their record.
+const fullNames = new Map();
+async function fullNameOf(email) {
+  if (!fullNames.has(email)) {
+    const snap = await getDoc(doc(db, 'profiles', email)).catch(() => null);
+    fullNames.set(email, snap?.data()?.fullName || vas.get(email)?.name || '');
+  }
+  return fullNames.get(email);
+}
 const startDateOf = (slip) => jobByKey(slipKey(slip))?.startDate ?? vas.get(slip.email)?.startDate ?? '';
 // US holidays (Announcements > Holidays, country US) that fall on a weekday in a period, as [{ day, name }].
 async function usWeekdayHolidays(from, to) {
@@ -969,10 +978,10 @@ function payrollRow(slip, bank) {
   const withLeaves = async (make) => {
     const w = window.open('', '_blank');
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    openDocument(make({ ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) }), w);
+    openDocument(await make({ ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) }), w);
   };
   const pdf = btn('VA payslip', { title: "The VA's payslip at their PHP pay rate, as a PDF" });
-  pdf.onclick = () => withLeaves((leaves) => payslipHtml({ ...slip, paidAt: asDate(slip.paidAt) }, bank, signatureUrl, leaves));
+  pdf.onclick = () => withLeaves(async (leaves) => payslipHtml({ ...slip, fullName: await fullNameOf(slip.email), paidAt: asDate(slip.paidAt) }, bank, signatureUrl, leaves));
 
   const status = el('span', { className: `pill ${slip.status}`, textContent: pending ? 'Pending' : `Paid ${fmtDay(dayKey(slip.paidAt.toDate(), BUSINESS_TZ))}` });
 
@@ -1148,16 +1157,18 @@ $('payZipBtn').onclick = async () => {
   const label = button.textContent;
   button.disabled = true;
   try {
-    const period = `${$('payFrom').value} to ${$('payTo').value}`;
+    const range = rangeText($('payFrom').value, $('payTo').value);
     const docs = [];
     for (const slip of slips) {
       const usdRate = clientRateOf(slipKey(slip));
       if (!usdRate) continue;
       const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) };
-      docs.push({ path: `${safeFileName(slip.clientName || 'No client')}/${safeFileName(slip.name)} - client copy ${period}.pdf`,
-        html: clientPayrollHtml(slip, usdRate, signatureUrl, info) });
+      // e.g. "Trust Home Care Inc/Diana Antonio Jaime - Trust Home Care Inc Copy - Dec 3 to Dec 16, 2026.pdf"
+      const named = { ...slip, fullName: await fullNameOf(slip.email) };
+      docs.push({ path: `${safeFileName((slip.clientName || 'No client').replace(/\.+$/, ''))}/${copyFileName(named)}.pdf`,
+        html: clientPayrollHtml(named, usdRate, signatureUrl, info) });
     }
-    await downloadPdfZip(`Client copies ${period}${client ? ` ${safeFileName(client)}` : ''}.zip`, docs,
+    await downloadPdfZip(`${client ? `${safeFileName(client.replace(/\.+$/, ''))} Copies` : 'Client Copies'} - ${range}.zip`, docs,
       (done, total) => { button.textContent = `Making PDFs... ${done} of ${total}`; });
     if (noUsd.length) alert(`Downloaded. No client copy for ${noUsd.join(', ')}: set their USD rate first (Client invoices > VA rates).`);
   } catch (err) { showError(err); } finally { button.disabled = false; button.textContent = label; }

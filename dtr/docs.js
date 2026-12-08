@@ -16,6 +16,17 @@ export const COMPANY = {
 const asset = (name) => new URL(`../images/${name}`, location.href).href;
 const longDate = (d) => d.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
 const fromDay = (day) => new Date(`${day}T00:00`);
+// File names (the PDF's title is what "Save as PDF" suggests), e.g.
+// "Diana Antonio Jaime - Trust Home Care Inc Copy - Dec 3 to Dec 16, 2026".
+const shortDay = (day) => fromDay(day).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+export const rangeText = (start, end) => (start.slice(0, 4) === end.slice(0, 4)
+  ? `${shortDay(start)} to ${shortDay(end)}, ${end.slice(0, 4)}`
+  : `${shortDay(start)}, ${start.slice(0, 4)} to ${shortDay(end)}, ${end.slice(0, 4)}`);
+const plain = (s) => String(s || '').replace(/[\\/:*?"<>|]+/g, '-').replace(/\s+/g, ' ').trim().replace(/\.+$/, '');
+const personOf = (slip) => plain(slip.fullName || slip.name);
+export const copyFileName = (slip) => `${personOf(slip)} - ${plain(slip.clientName || 'No client')} Copy - ${rangeText(slip.periodStart, slip.periodEnd)}`;
+export const payslipFileName = (slip) => `${personOf(slip)} - ${plain(slip.clientName || 'No client')} Payslip - ${rangeText(slip.periodStart, slip.periodEnd)}`;
+export const invoiceFileName = (client, start, end) => `${plain(client)} Invoice - ${rangeText(start, end)}`;
 const periodText = (start, end) => `${longDate(fromDay(start))} to ${longDate(fromDay(end))}`;
 const masked = (acct) => (acct ? `•••• ${String(acct).slice(-4)}` : '');
 
@@ -165,10 +176,10 @@ function nextDay(day) {
 }
 
 // slip: payslip doc data; bank: the VA's {bankName, accountName, accountNumber} or null; info: see dailyTable().
-// The VA's payslip is not signed (signatureUrl is ignored); the client copy and invoice still are.
+// slip.fullName (optional) is used in the file name only.
 export function payslipHtml(slip, bank, signatureUrl = null, info = {}) {
   const paid = slip.status === 'paid' && slip.paidAt;
-  return page(`Payslip ${slip.periodStart} ${slip.name}`, `
+  return page(payslipFileName(slip), `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
 <h1>PAYSLIP</h1>
 <table class="meta">
@@ -198,7 +209,7 @@ ${footer}`);
 // Paid US holidays are billed to the client too, so they are in the hours and the day list like on the VA's payslip.
 export function clientPayrollHtml(slip, usdRate, signatureUrl = null, info = {}) {
   const amount = round3(slip.hours * usdRate);
-  return page(`Hours ${slip.periodStart} ${slip.name}`, `
+  return page(copyFileName(slip), `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
 <h1>STATEMENT OF HOURS</h1>
 <table class="meta">
@@ -227,7 +238,7 @@ export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, d
   }).join('');
   const hours = round2(lines.reduce((s, l) => s + l.hours, 0));
   const amount = round3(lines.reduce((s, l) => s + round3(l.hours * l.usdRate), 0));
-  return page(`Invoice ${clientName} ${dayKey(invoiceDate)}`, `
+  return page(invoiceFileName(clientName, periodStart, periodEnd), `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
 <table class="meta" style="margin-top:24px;width:100%">
   <tr><td class="label">Invoice date :</td><td>${esc(longDate(invoiceDate))}</td><td class="label">Bill to</td></tr>
