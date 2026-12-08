@@ -93,7 +93,7 @@ const footer = footerFor(COMPANY.email);
 // payslipDays returns the tagged day list (also used by the Details list in VA invoices); dailyTable prints it.
 const FULL_DAY_HOURS = 8;
 
-export function payslipDays(slip, { leaves = [], holidays = [], startDate = '' } = {}) {
+export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', dayHours = FULL_DAY_HOURS } = {}) {
   const rows = new Map((slip.days ?? []).map((x) => [x.day, { hours: x.hours, tag: '' }]));
   for (const l of leaves) rows.set(l.day, { hours: rows.get(l.day)?.hours ?? 0, tag: l.label, kind: 'leave' });
   let absent = 0;
@@ -109,11 +109,12 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '' }
       else { rows.set(day, { hours: 0, tag: 'No clock-in', kind: 'absent' }); absent += 1; }
     }
   }
-  // Weekdays with some clocked time but less than a full 8-hour day (and no leave tag) are marked as a late log-in deduction.
+  // Weekdays with some clocked time but less than a full day (and no leave tag) are marked as a late log-in deduction.
+  // A full day is 8 hours unless the VA's job says otherwise (e.g. 4 for a part-time shift). All logged hours are still paid.
   let short = 0;
   for (const [day, r] of rows) {
     const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
-    if (r.tag || !r.hours || r.hours >= FULL_DAY_HOURS || weekday === 0 || weekday === 6) continue;
+    if (r.tag || !r.hours || r.hours >= dayHours || weekday === 0 || weekday === 6) continue;
     rows.set(day, { ...r, tag: 'Deduction due to late log in', kind: 'short' });
     short += 1;
   }
@@ -124,6 +125,7 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '' }
 function dailyTable(slip, info = {}) {
   const { list, absent, short, holidayCount, leaveCount } = payslipDays(slip, info);
   const startDate = info.startDate ?? '';
+  const dayHours = info.dayHours || FULL_DAY_HOURS;
   if (!list.length) return '';
   const notes = [
     leaveCount ? `Approved leave and absence days: <b>${leaveCount}</b>` : '',
@@ -138,7 +140,7 @@ function dailyTable(slip, info = {}) {
 </table>
 ${startsLate(slip, startDate) ? `<p>Start date: <b>${esc(longDate(fromDay(startDate)))}</b>. Weekdays before it are marked "Before start date", not "No clock-in".</p>` : ''}
 ${notes.length ? `<p>${notes.join(' &middot; ')}. These days have no clocked hours, so they are not counted in the hours or amount above.</p>` : ''}
-${short ? `<p>Days with less than ${FULL_DAY_HOURS} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
+${short ? `<p>Days with less than ${dayHours} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
 }
 
 // True when the VA started (was hired) after the first day of this pay period.
