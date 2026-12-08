@@ -1268,8 +1268,10 @@ $('invForm').onsubmit = async (e) => {
     const shifts = all.filter((s) => s.client === client);
     // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
     // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
+    // Deactivated VAs are left off the invoice entirely, even if they worked in the range.
     const emails = new Set([...shifts.map((s) => s.email),
-      ...allJobs().filter((j) => j.active && j.clientName === client).map((j) => j.email)]);
+      ...allJobs().filter((j) => j.active && j.clientName === client).map((j) => j.email)]
+      .filter((email) => vas.get(email)?.active !== false));
     const lines = [...emails].map((email) => {
       const job = jobForClient(vas.get(email), client); // this VA's details for this client
       const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
