@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=33">
-  <script type="module" src="app.js?v=66"></script>
+  <script type="module" src="app.js?v=67"></script>
 </head>
 <body>
   <header class="topbar">
@@ -115,7 +115,7 @@
             </dl>
             <h3>Your clients and rates</h3>
             <div class="scroll"><table>
-              <thead><tr><th>Client</th><th>Position</th><th class="num">Rate (PHP/hr)</th><th class="num usdCol">USD/hr</th><th class="num">Hours so far</th><th class="num">Estimated pay</th></tr></thead>
+              <thead><tr><th>Client</th><th>Position</th><th class="num">Rate (PHP/hr)</th><th class="num usdCol">USD/hr</th><th>Pay period</th><th class="num">Hours so far</th><th class="num">Estimated pay</th></tr></thead>
               <tbody id="myRateRows"></tbody>
             </table></div>
             <p class="muted">You are paid every two weeks, after the period ends. A shift still in progress counts once you clock out. Your day-by-day shifts are on the Time clock page.</p>
@@ -370,7 +370,7 @@
           <div class="card">
             <h2>VA invoices</h2>
             <ol class="steps muted">
-              <li>Pick a pay period. The list starts with the one still running; the second is the one that just ended.</li>
+              <li>Pick a pay period. The list starts with the one still running; the second is the one that just ended. Good Life (every 14 days from 11/22/2026) and SOS Care Now (1st to 15th, 16th to end of month) have their own pay dates: pick the client first to see its periods.</li>
               <li>Click <b>Create payslips</b>. Each VA with hours gets one payslip: hours &times; their PHP rate. Fixed or added a shift, or approved overtime, afterwards? Click <b>Recount hours</b> to update the pending payslips.</li>
               <li>Set the PHP rate below if needed and click <b>Apply to all</b>. Check each row (<b>Details</b> shows the daily hours and the VA's bank), then pay the VA.</li>
               <li>Click <b>Mark paid</b> on each payslip, or <b>Mark all as paid</b> at the top. The payslip locks and the VA sees it as paid.</li>
@@ -514,7 +514,7 @@
               <label>First day of a bi-weekly pay period <input id="coPayAnchor" type="date" required></label>
               <div class="row"><button class="primary">Save</button><span id="payCycleNote" class="muted" role="status"></span></div>
             </form>
-            <p class="muted">Periods repeat every 14 days from this date, in Eastern Time. Changing it does not alter payslips already made.</p>
+            <p class="muted">Periods repeat every 14 days from this date, in Eastern Time. Changing it does not alter payslips already made. Good Life (every 14 days from 11/22/2026) and SOS Care Now (1st to 15th, 16th to end of month) keep their own pay dates.</p>
           </div>
           <div class="card">
             <h2>Signature</h2>

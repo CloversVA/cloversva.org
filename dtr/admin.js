@@ -2,7 +2,9 @@ import {
   Timestamp, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { emailOfKey, jobForClient, jobsOf, newJobId, withJobChanges } from './clients.js?v=1';
+import {
+  emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, withJobChanges,
+} from './clients.js?v=2';
 import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=24';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
@@ -10,7 +12,7 @@ import { downloadBackup } from './backup.js?v=1';
 import { db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, invoiceLines, matchesName,
-  paidMs, payFor, payPeriods, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
+  paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
 import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=26';
@@ -69,7 +71,10 @@ export function startAdmin(signedIn, track) {
     const current = $('invClient').value;
     $('invClient').replaceChildren(...clients.map((c) => el('option', { value: c, textContent: c })));
     if (clients.includes(current)) $('invClient').value = current;
-    if ($('invClient').value !== current) setInvoiceDue();
+    if ($('invClient').value !== current) {
+      if (followsPayPeriod('inv')) setPeriod('inv', lastKind.inv); // the first client listed may have its own pay dates
+      setInvoiceDue();
+    }
     fillTsClients();
     const payClient = $('payClient').value;
     $('payClient').replaceChildren(el('option', { value: '', textContent: 'All clients' }), ...clients.map((c) => el('option', { value: c, textContent: c })));
@@ -107,11 +112,22 @@ export function startAdmin(signedIn, track) {
 
 // ---------- Periods ----------
 
+// "This/Last pay period" follow the pay schedule of the client picked on that screen (see payScheduleOf in clients.js);
+// with all clients, the company's 14-day cycle.
+const lastKind = {}; // the period button last clicked on each screen, so changing the client can move to its pay period
 function setPeriod(prefix, kind) {
+  lastKind[prefix] = kind;
+  if (kind === 'thisBiweek' || kind === 'lastBiweek') {
+    const [current, previous] = schedulePeriods(payScheduleOf($(`${prefix}Client`).value, payAnchor), calendarToday(BUSINESS_TZ), 1);
+    const p = kind === 'thisBiweek' ? current : previous;
+    [$(`${prefix}From`).value, $(`${prefix}To`).value] = [p.start, p.end];
+    return;
+  }
   const [from, to] = periodRange(kind, calendarToday(BUSINESS_TZ), payAnchor);
   $(`${prefix}From`).value = toDateInput(from);
   $(`${prefix}To`).value = toDateInput(to);
 }
+const followsPayPeriod = (prefix) => lastKind[prefix] === 'thisBiweek' || lastKind[prefix] === 'lastBiweek';
 
 const AFTER_PERIOD = { ts: () => runTimesheet(), inv: () => setInvoiceDue() };
 
@@ -128,8 +144,10 @@ function setInvoiceDue() {
   }
   $('invDue').value = toDateInput(due);
 }
-$('invClient').addEventListener('change', setInvoiceDue);
+$('invClient').addEventListener('change', () => { if (followsPayPeriod('inv')) setPeriod('inv', lastKind.inv); setInvoiceDue(); });
 $('invTo').addEventListener('change', setInvoiceDue);
+for (const id of ['invFrom', 'invTo']) $(id).addEventListener('change', () => { lastKind.inv = null; });
+for (const id of ['tsFrom', 'tsTo']) $(id).addEventListener('change', () => { lastKind.ts = null; });
 for (const btn of document.querySelectorAll('[data-period]')) {
   btn.onclick = () => {
     setPeriod(btn.dataset.for, btn.dataset.period);
@@ -567,7 +585,11 @@ for (const b of document.querySelectorAll('[data-panel="timesheets"] button.sort
   };
 }
 $('tsFilter').oninput = () => renderTimesheet();
-$('tsClient').onchange = () => renderTimesheet();
+$('tsClient').onchange = () => {
+  if (!followsPayPeriod('ts')) { renderTimesheet(); return; }
+  setPeriod('ts', lastKind.ts);
+  runTimesheet().catch(showError);
+};
 
 async function deleteShift(shift) {
   const when = `${shift.name}, ${fmt(shift.clockIn)}`;
@@ -889,14 +911,18 @@ async function saveSlip(slip) {
   } catch (err) { showError(err); }
 }
 
-// Payroll only works in whole pay periods, picked from a list, so payslips can't overlap.
+// Payroll only works in whole pay periods, picked from a list, so payslips can't overlap. The list follows the pay
+// schedule of the client picked (SOS Care Now is twice a month, for example); with all clients, the company's cycle.
+const paySchedule = () => payScheduleOf($('payClient').value, payAnchor);
 function fillPayPeriods() {
-  const periods = payPeriods(payAnchor, calendarToday(BUSINESS_TZ));
+  const before = $('payPeriod').value;
+  const periods = schedulePeriods(paySchedule(), calendarToday(BUSINESS_TZ));
   $('payPeriod').replaceChildren(...periods.map((p, i) => el('option', {
     value: `${p.start}|${p.end}`,
     textContent: `${fmtDay(p.start)} to ${fmtDay(p.end)}${i === 0 ? ' (still running)' : i === 1 ? ' (just ended)' : ''}`,
   })));
   $('payPeriod').selectedIndex = 1;
+  if (periods.some((p) => `${p.start}|${p.end}` === before)) $('payPeriod').value = before;
   choosePayPeriod();
 }
 
@@ -906,7 +932,7 @@ function choosePayPeriod() {
 }
 
 $('payPeriod').onchange = choosePayPeriod;
-$('payClient').onchange = renderPayroll;
+$('payClient').onchange = fillPayPeriods;
 $('payForm').onsubmit = (e) => e.preventDefault();
 
 $('payCreateBtn').onclick = async () => {
@@ -922,6 +948,7 @@ $('payCreateBtn').onclick = async () => {
     const have = new Set(all.filter((x) => x.periodStart === from).map(slipKey));
     const overlapping = new Set(all.filter((x) => x.periodStart !== from && periodsOverlap(period, { start: x.periodStart, end: x.periodEnd })).map(slipKey));
     const byJob = new Map();
+    const otherSchedule = new Set(); // VAs whose client is paid on different dates: their payslips are made from that client's list
     for (const s of shifts) {
       const key = jobOfShift(s)?.key;
       if (key) byJob.set(key, [...(byJob.get(key) ?? []), s]);
@@ -932,6 +959,7 @@ $('payCreateBtn').onclick = async () => {
     for (const [key, theirs] of byJob) {
       const job = jobByKey(key);
       if (!job || have.has(key) || overlapping.has(key)) continue;
+      if (!isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) { otherSchedule.add(job.clientName || 'No client'); continue; }
       const { hours, amount, days } = payFor(theirs, job.phpRate);
       if (hours === 0) continue;
       b.set(doc(db, 'payslips', slipId(from, key)), {
@@ -948,6 +976,7 @@ $('payCreateBtn').onclick = async () => {
     });
     alert(`${made} payslip${made === 1 ? '' : 's'} created.`
       + (skipped.length ? ` Skipped ${skipped.join(', ')}: they already have a payslip covering some of these days.` : '')
+      + (otherSchedule.size ? ` Not made for ${[...otherSchedule].join(', ')}: this is not one of their pay periods. Pick that client under Client to see theirs.` : '')
       + (openCount ? ` ${openCount} shift(s) in this period are still open and were not counted; close them, then use "Recount hours".` : ''));
   } catch (err) { showError(err); }
 };

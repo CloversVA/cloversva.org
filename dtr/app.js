@@ -5,15 +5,15 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=53';
-import { jobForClient, jobsOf } from './clients.js?v=1';
+import { startAdmin } from './admin.js?v=54';
+import { jobForClient, jobsOf, payScheduleOf, schedulePeriods } from './clients.js?v=2';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
 import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=26';
 import { coeHtml, payslipHtml } from './docs.js?v=24';
 import { auth, db } from './firebase.js?v=2';
 import {
-  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, periodRange, zonedToDate,
+  BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,
 } from './report.js?v=15';
 import {
   $, TIME_ZONES, asDate, cell, displayTz, el, fmt, fmtDay, numCell, openDocument, setDisplayTz, show, showError,
@@ -205,7 +205,7 @@ function renderMe() {
   document.querySelectorAll('.usdCol').forEach((x) => { x.hidden = !hasUsd(); });
   $('pStart').textContent = perClient((j) => (j.startDate ? fmtDay(j.startDate) : ''), 'Not set');
   fillClockClients();
-  renderCurrentPeriod();
+  watchCurrentPeriod(); // my clients may have changed, and with them my pay periods
   renderPayslips();
 }
 
@@ -252,49 +252,69 @@ function renderPayslips() {
 
 // ---------- This pay period (an estimate until payroll makes the payslip) ----------
 
-let payAnchor = '2026-10-11';
+let payAnchor = null; // the company's pay cycle start, once loaded
 let periodShifts = [];
 let periodUnsub = null;
+let watchedRange = '';
+
+// Each client has its own pay period (most share the company's 14-day cycle; see payScheduleOf in clients.js).
+const myPeriod = (job) => schedulePeriods(payScheduleOf(job.clientName, payAnchor), calendarToday(BUSINESS_TZ), 0)[0];
+const periodText = (p) => `${fmtDay(p.start)} to ${fmtDay(p.end)}`;
 
 function renderCurrentPeriod() {
-  const [from, to] = periodRange('thisBiweek', calendarToday(BUSINESS_TZ), payAnchor).map((d) => dayKey(d));
-  $('curPeriod').textContent = `${fmtDay(from)} to ${fmtDay(to)}`;
+  if (!payAnchor) return;
+  const periods = myJobs().map(myPeriod);
+  const same = periods.every((p) => p.start === periods[0].start && p.end === periods[0].end);
+  $('curPeriod').textContent = same ? periodText(periods[0]) : 'Each client has its own pay period, shown below.';
   // Approved overtime lets a shift count past 8 hours, same as in payroll.
   const withOt = periodShifts.map((x) => ({ ...x, otHours: myOvertime.get(x.id)?.status === 'approved' ? myOvertime.get(x.id).extraHours : 0 }));
-  // Each client's shifts are paid at that client's rate.
-  // One row per client in "Your clients and rates", with that client's hours and pay so far.
+  // One row per client in "Your clients and rates": that client's shifts in its own pay period, at its rate.
   let hours = 0; let amount = 0;
-  const rows = myJobs().map((job) => {
-    const pay = payFor(withOt.filter((x) => jobForClient(me, x.client).key === job.key), job.phpRate);
+  const rows = myJobs().map((job, i) => {
+    const p = periods[i];
+    const theirs = withOt.filter((x) => jobForClient(me, x.client).key === job.key && within(dayKey(x.clockIn, BUSINESS_TZ), p));
+    const pay = payFor(theirs, job.phpRate);
     hours += pay.hours; amount += pay.amount;
     return el('tr', {}, cell(job.clientName || 'Not assigned yet'), cell(job.position || '-'),
-      numCell(job.phpRate ? formatPhp(job.phpRate) : 'Not set yet'), ...usdCell(job),
+      numCell(job.phpRate ? formatPhp(job.phpRate) : 'Not set yet'), ...usdCell(job), cell(periodText(p)),
       numCell(pay.hours.toFixed(2)), numCell(job.phpRate ? formatPhp(pay.amount) : '-'));
   });
   $('myRateRows').replaceChildren(...rows);
   $('curHours').textContent = `${hmFromHours(hours)} (${hours.toFixed(2)} h)`;
   $('curPay').textContent = myJobs().some((j) => j.phpRate) ? formatPhp(amount) : 'Shown once your rate is set';
 }
+const within = (day, p) => day >= p.start && day <= p.end;
 
-async function watchCurrentPeriod() {
+async function loadPayCycle() {
   const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
-  if (cycle?.exists()) payAnchor = cycle.data().anchor;
-  const [first, last] = periodRange('thisBiweek', calendarToday(BUSINESS_TZ), payAnchor);
-  const dayAfter = new Date(last.getFullYear(), last.getMonth(), last.getDate() + 1);
+  payAnchor = (cycle?.exists() && cycle.data().anchor) || '2026-10-11';
+  watchCurrentPeriod();
+}
+
+// Listens to my shifts from the earliest start to the latest end of my clients' current pay periods. Called again
+// when my clients change; it only starts a new listener when those dates move.
+function watchCurrentPeriod() {
+  if (!payAnchor) return;
+  const periods = myJobs().map(myPeriod);
+  const first = periods.map((p) => p.start).sort()[0];
+  const last = periods.map((p) => p.end).sort().at(-1);
+  if (`${first}|${last}` === watchedRange) { renderCurrentPeriod(); return; }
+  watchedRange = `${first}|${last}`;
+  const [y, m, d] = last.split('-').map(Number);
+  const dayAfter = dayKey(new Date(y, m - 1, d + 1));
   periodUnsub?.();
   periodUnsub = onSnapshot(query(collection(db, 'entries'), where('email', '==', me.email),
-    where('clockIn', '>=', Timestamp.fromDate(zonedToDate(dayKey(first), '00:00', BUSINESS_TZ))),
-    where('clockIn', '<', Timestamp.fromDate(zonedToDate(dayKey(dayAfter), '00:00', BUSINESS_TZ))), orderBy('clockIn', 'desc')), (snap) => {
+    where('clockIn', '>=', Timestamp.fromDate(zonedToDate(first, '00:00', BUSINESS_TZ))),
+    where('clockIn', '<', Timestamp.fromDate(zonedToDate(dayAfter, '00:00', BUSINESS_TZ))), orderBy('clockIn', 'desc')), (snap) => {
     periodShifts = snap.docs.map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))
       .map((x) => ({ id: x.id, clockIn: x.clockIn.toDate(), clockOut: asDate(x.clockOut), client: x.client ?? '' }));
     renderCurrentPeriod();
   }, showError);
-  track(() => periodUnsub?.());
 }
-
 function startVa() {
+  track(() => { periodUnsub?.(); periodUnsub = null; watchedRange = ''; });
   renderMe();
-  watchCurrentPeriod();
+  loadPayCycle();
   startBoard(me, track, me.role === 'admin');
   startVaFiles(me, track);
   startVaRequests(me, track, () => { renderMine(); renderCurrentPeriod(); });
