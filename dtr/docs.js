@@ -94,7 +94,7 @@ const footer = footerFor(COMPANY.email);
 // payslipDays returns the tagged day list (also used by the Details list in VA invoices); dailyTable prints it.
 const FULL_DAY_HOURS = 8;
 
-export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', dayHours = FULL_DAY_HOURS } = {}) {
+export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', lateHours = FULL_DAY_HOURS } = {}) {
   const rows = new Map((slip.days ?? []).map((x) => [x.day, x.holiday
     ? { hours: x.hours, tag: `Paid US holiday: ${x.holiday}`, kind: 'leave', paidHoliday: true }
     : { hours: x.hours, tag: '' }]));
@@ -117,7 +117,7 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', 
   let short = 0;
   for (const [day, r] of rows) {
     const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
-    if (r.tag || !r.hours || r.hours >= dayHours || weekday === 0 || weekday === 6) continue;
+    if (r.tag || !r.hours || r.hours >= lateHours || weekday === 0 || weekday === 6) continue;
     rows.set(day, { ...r, tag: 'Deduction due to late log in', kind: 'short' });
     short += 1;
   }
@@ -129,7 +129,7 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', 
 function dailyTable(slip, info = {}) {
   const { list, absent, short, holidayCount, paidHolidays, leaveCount } = payslipDays(slip, info);
   const startDate = info.startDate ?? '';
-  const dayHours = info.dayHours || FULL_DAY_HOURS;
+  const lateHours = info.lateHours || FULL_DAY_HOURS;
   if (!list.length) return '';
   const notes = [
     leaveCount ? `Approved leave and absence days: <b>${leaveCount}</b>` : '',
@@ -145,7 +145,7 @@ function dailyTable(slip, info = {}) {
 ${startsLate(slip, startDate) ? `<p>Start date: <b>${esc(longDate(fromDay(startDate)))}</b>. Weekdays before it are marked "Before start date", not "No clock-in".</p>` : ''}
 ${notes.length ? `<p>${notes.join(' &middot; ')}. These days have no clocked hours, so they are not counted in the hours or amount above.</p>` : ''}
 ${paidHolidays ? `<p>US holidays on weekdays, paid as a full shift: <b>${paidHolidays}</b>. Their hours are included above.</p>` : ''}
-${short ? `<p>Days with less than ${dayHours} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
+${short ? `<p>Days with less than ${lateHours} hours logged: <b>${short}</b>. These are marked "Deduction due to late log in"; only the hours actually logged are paid.</p>` : ''}`;
 }
 
 // True when the VA started (was hired) after the first day of this pay period.
