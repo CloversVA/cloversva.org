@@ -7,7 +7,7 @@ export const COMPANY = {
   shortName: 'CLOVERS VA',
   phone: '09201568952',
   email: 'support@cloverva.org',
-  signatory: 'Diana A. Jaime',
+  signatory: 'Diana Antonio Jaime',
   signatoryTitle: 'Founder',
   place: 'Binangonan, Rizal, Philippines',
 };
@@ -180,6 +180,7 @@ ${bank ? `<table class="meta">
   <tr><td>Account name</td><td>: ${esc(bank.accountName)}</td></tr>
   <tr><td>Account number</td><td>: ${esc(masked(bank.accountNumber))}</td></tr>
 </table>` : '<p>No bank details on file yet.</p>'}
+${signBlock(signatureUrl)}
 ${footer}`);
 }
 
