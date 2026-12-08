@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=34">
-  <script type="module" src="app.js?v=81"></script>
+  <script type="module" src="app.js?v=82"></script>
 </head>
 <body>
   <header class="topbar">
@@ -602,6 +602,19 @@
       <div class="row">
         <button class="primary" value="save">Save</button>
         <button type="button" id="jobCancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="endDialog">
+    <form id="endForm" method="dialog">
+      <h2>Deactivate <span id="endDialogName"></span></h2>
+      <p class="muted">They can no longer sign in. Their last pay period's payslip still counts every day up to and including their last day,
+        and invoices for that period still include them. Days after it are marked "After last day".</p>
+      <label>Last working day <input id="endDate" type="date" required></label>
+      <div class="row">
+        <button class="primary" value="save">Deactivate</button>
+        <button type="button" id="endCancel">Cancel</button>
       </div>
     </form>
   </dialog>

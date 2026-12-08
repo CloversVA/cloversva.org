@@ -11,7 +11,8 @@ const NO_LATE_TAG = /roan\s*fhaye/i;
 export function jobsOf(va) {
   if (!va) return [];
   const roan = NO_LATE_TAG.test(va.name || '');
-  const base = { email: va.email, name: va.name, role: va.role, active: va.active };
+  // endDate: a deactivated VA's last working day (YYYY-MM-DD), set when they were deactivated.
+  const base = { email: va.email, name: va.name, role: va.role, active: va.active, endDate: va.endDate || '' };
   const job = (key, x, extraId = null) => ({
     ...base, key, extraId, first: !extraId,
     clientName: x.clientName || '', position: x.position || '', phpRate: Number(x.phpRate) || 0, usdRate: Number(x.usdRate) || 0,

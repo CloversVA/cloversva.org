@@ -4,8 +4,8 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
-} from './clients.js?v=7';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=32';
+} from './clients.js?v=8';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=33';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=34';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=35';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -29,7 +29,7 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
 // extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp', 'extraClients'];
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'endDate', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
 let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
 const clientRateOf = (key) => {
@@ -229,7 +229,7 @@ function renderVas() {
     const locked = { disabled: self, title: self ? 'Another admin has to edit your own record' : '' };
     const who = el('div', {}, el('div', { textContent: va.name }), el('div', { className: 'muted', textContent: va.email }));
     const cells = [cell(who), cell(job.clientName), cell(job.position), numCell(rateText(job)),
-      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : 'Deactivated')];
+      cell(va.role === 'admin' ? 'Admin' : 'VA'), cell(va.active ? 'Active' : `Deactivated${va.endDate ? ` (last day ${fmtDay(va.endDate)})` : ''}`)];
     if (!job.first) {
       const edit = el('button', { textContent: 'Edit', ...locked });
       edit.onclick = () => openJobEditor(va, job);
@@ -242,7 +242,7 @@ function renderVas() {
     const add = el('button', { textContent: 'Add client', ...locked, title: self ? locked.title : 'Another client for this person, under the same email' });
     add.onclick = () => openJobEditor(va, null);
     const toggle = el('button', { textContent: va.active ? 'Deactivate' : 'Reactivate', disabled: self });
-    toggle.onclick = () => setDoc(doc(db, 'allowed', va.email), pick({ ...va, active: !va.active })).catch(showError);
+    toggle.onclick = () => (va.active ? openEndDialog(va) : reactivate(va));
     return el('tr', {}, ...cells, cell(edit, ' ', add, ' ', toggle));
   }));
 }
@@ -269,6 +269,31 @@ function openJobEditor(va, job) {
 }
 
 $('jobCancel').onclick = () => $('jobDialog').close();
+
+// Deactivating asks for the VA's last working day, so their last payslip and invoice still count the days up to it.
+let ending = null;
+function openEndDialog(va) {
+  ending = va;
+  $('endDialogName').textContent = va.name;
+  $('endDate').value = dayKey(new Date(), BUSINESS_TZ);
+  $('endDialog').showModal();
+}
+$('endCancel').onclick = () => $('endDialog').close();
+$('endForm').onsubmit = async (e) => {
+  e.preventDefault();
+  if (!ending || !$('endDate').value) return;
+  try {
+    await setDoc(doc(db, 'allowed', ending.email), pick({ ...vas.get(ending.email), active: false, endDate: $('endDate').value }));
+    $('endDialog').close();
+  } catch (err) { showError(err); }
+};
+function reactivate(va) {
+  if (!confirm(`Reactivate ${va.name}? They can sign in again, and their last working day is cleared.`)) return;
+  const { endDate, ...rest } = vas.get(va.email);
+  setDoc(doc(db, 'allowed', va.email), pick({ ...rest, active: true })).catch(showError);
+}
+// Still working on some day of from..to: active, or deactivated with a last day on or after from.
+const workedIn = (va, from) => Boolean(va) && (va.active !== false || (va.endDate && va.endDate >= from));
 
 $('jobForm').onsubmit = async (e) => {
   e.preventDefault();
@@ -402,6 +427,7 @@ $('vaForm').onsubmit = async (e) => {
     name: $('vaName').value.trim(),
     role: $('vaRole').value,
     active: editingVa.active,
+    endDate: vas.get(editingVa.email)?.endDate, // a deactivated VA's last working day; kept
     clientName: $('vaClient').value.trim(),
     position: $('vaPosition').value.trim(),
     phpRate: round2(Number($('vaPhp').value) || 0),
@@ -760,8 +786,11 @@ async function usWeekdayHolidays(from, to) {
 // (their hours in a full shift for that client, usually 8). Days before their start date are not paid. A holiday they
 // worked is paid for the hours worked, like any other day. Holiday days are saved with holiday: name, for the payslip.
 // Shifts are counted on their day in tz, and only days from..to are kept.
-function payWithHolidays(allShifts, rate, job, holidays, { tz, from, to }) {
-  const shifts = allShifts.filter((s) => { const d = dayKey(s.clockIn, tz); return d >= from && d <= to; });
+// For a deactivated VA, nothing after their last working day counts.
+function payWithHolidays(allShifts, rate, job, allHolidays, { tz, from, to }) {
+  const last = job?.endDate && job.active === false ? job.endDate : to;
+  const holidays = allHolidays.filter((h) => h.day <= last);
+  const shifts = allShifts.filter((s) => { const d = dayKey(s.clockIn, tz); return d >= from && d <= to && d <= last; });
   const pay = payFor(shifts, rate, tz);
   const worked = new Set(pay.days.map((d) => d.day));
   const extra = holidays.filter((h) => !worked.has(h.day) && !(job?.startDate && h.day < job.startDate))
@@ -771,6 +800,7 @@ function payWithHolidays(allShifts, rate, job, holidays, { tz, from, to }) {
   const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
   return { hours, amount: round2(hours * rate), days };
 }
+const endDateOf = (slip) => (vas.get(slip.email)?.active === false ? vas.get(slip.email)?.endDate ?? '' : '');
 const lateHoursOf = (slip) => jobByKey(slipKey(slip))?.lateHours ?? 8; // fewer hours than this on a weekday = late log-in tag
 
 // Saves new rates on the VAs' records. changes: [[job key, {phpRate}], ...]; several jobs of one VA become one write.
@@ -902,7 +932,7 @@ function payrollRow(slip, bank) {
   const withLeaves = async (make) => {
     const w = window.open('', '_blank');
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    openDocument(make({ ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip) }), w);
+    openDocument(make({ ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) }), w);
   };
   const pdf = btn('VA payslip', { title: "The VA's payslip at their PHP pay rate, as a PDF" });
   pdf.onclick = () => withLeaves((leaves) => payslipHtml({ ...slip, paidAt: asDate(slip.paidAt) }, bank, signatureUrl, leaves));
@@ -920,7 +950,7 @@ function payrollRow(slip, bank) {
   const loadDays = async () => {
     daysLoaded = true;
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
-    const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip) });
+    const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) });
     const items = list.map((x) => el('li', { className: x.kind ?? '' },
       `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
       ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : [])));
@@ -1001,7 +1031,7 @@ $('payCreateBtn').onclick = async () => {
     // still get a payslip for the holiday.
     if (holidays.length) {
       for (const job of allJobs()) {
-        if (job.active && job.clientName && !byJob.has(job.key) && isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) byJob.set(job.key, []);
+        if (workedIn(job, from) && job.clientName && !byJob.has(job.key) && isSchedulePeriod(payScheduleOf(job.clientName, payAnchor), period)) byJob.set(job.key, []);
       }
     }
     const openCount = inEastern(shifts, from, to).filter((s) => !s.clockOut).length;
@@ -1045,7 +1075,7 @@ $('payZipBtn').onclick = async () => {
     for (const slip of slips) {
       const usdRate = clientRateOf(slipKey(slip));
       if (!usdRate) continue;
-      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: startDateOf(slip), lateHours: lateHoursOf(slip) };
+      const info = { ...(await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd)), startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) };
       docs.push({ path: `${safeFileName(slip.clientName || 'No client')}/${safeFileName(slip.name)} - client copy ${period}.pdf`,
         html: clientPayrollHtml(slip, usdRate, signatureUrl, info) });
     }
@@ -1268,10 +1298,10 @@ $('invForm').onsubmit = async (e) => {
     const shifts = all.filter((s) => s.client === client);
     // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
     // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
-    // Deactivated VAs are left off the invoice entirely, even if they worked in the range.
+    // Deactivated VAs are left off, unless their last working day is in the range: then only days up to it count.
     const emails = new Set([...shifts.map((s) => s.email),
-      ...allJobs().filter((j) => j.active && j.clientName === client).map((j) => j.email)]
-      .filter((email) => vas.get(email)?.active !== false));
+      ...allJobs().filter((j) => j.clientName === client).map((j) => j.email)]
+      .filter((email) => workedIn(vas.get(email), from)));
     const lines = [...emails].map((email) => {
       const job = jobForClient(vas.get(email), client); // this VA's details for this client
       const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
