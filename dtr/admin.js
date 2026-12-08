@@ -1,11 +1,11 @@
 import {
-  Timestamp, collection, deleteDoc, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
+  Timestamp, collection, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsOf, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
-} from './clients.js?v=8';
-import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=34';
+} from './clients.js?v=10';
+import { clientPayrollHtml, coeHtml, invoiceHtml, payslipDays, payslipHtml, timesheetHtml } from './docs.js?v=35';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=36';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=37';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -29,8 +29,19 @@ const DEFAULT_PAY_ANCHOR = '2026-10-11'; // a Sunday; admins can change it under
 // it there never changes Employee demographics. A VA with no client rate saved there yet uses their usdRate.
 // authApp: true lets a VA use the Auth Checker at /reauth/ (admins always can).
 // extraClients: a VA's other clients under the same email, each with its own position, rates and start date (see clients.js).
-const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'endDate', 'authApp', 'extraClients'];
+const VA_FIELDS = ['name', 'role', 'active', 'clientName', 'position', 'phpRate', 'usdRate', 'startDate', 'authApp', 'extraClients'];
 const CLIENT_RATES_DOC = () => doc(db, 'settings', 'clientRates');
+// Extra details per VA that are not on their allowed/{email} record (the database rules only allow certain fields there):
+// endDates: { email: last working day } for deactivated VAs; noHolidayPay: { email: [US holiday days not paid to them] }.
+// They are merged into the records in `vas`, as endDate and noHolidayPay, and never written back to allowed/.
+const VA_EXTRAS_DOC = () => doc(db, 'settings', 'vaExtras');
+let vaExtras = {};
+let allowedRecords = [];
+function setVas() {
+  vas = new Map(allowedRecords.map((r) => [r.email, {
+    ...r, endDate: vaExtras.endDates?.[r.email] ?? '', noHolidayPay: vaExtras.noHolidayPay?.[r.email] ?? [],
+  }]));
+}
 let clientRates = {}; // job key (email, or email#id for a VA's other clients) -> USD/hr billed to the client
 const clientRateOf = (key) => {
   const saved = clientRates[key];
@@ -39,7 +50,7 @@ const clientRateOf = (key) => {
 const pick = (o) => Object.fromEntries(VA_FIELDS.filter((k) => o[k] !== undefined).map((k) => [k, o[k]]));
 
 let me = null;
-let vas = new Map(); // email -> allowed record, kept live
+let vas = new Map(); // email -> allowed record (plus settings/vaExtras), kept live
 
 // Jobs: one per VA per client (see clients.js).
 const allJobs = () => [...vas.values()].flatMap(jobsOf);
@@ -62,7 +73,8 @@ export function startAdmin(signedIn, track) {
   track(onSnapshot(collection(db, 'requests'), renderRequests, showError));
 
   track(onSnapshot(collection(db, 'allowed'), (snap) => {
-    vas = new Map(snap.docs.map((d) => [d.id, { email: d.id, ...d.data() }]));
+    allowedRecords = snap.docs.map((d) => ({ email: d.id, ...d.data() }));
+    setVas();
     renderVas();
     renderNow(); // names and clients on "On the clock" come from these records
     setFileAudience([...vas.values()]);
@@ -84,6 +96,11 @@ export function startAdmin(signedIn, track) {
     refreshLeave();
   }, showError));
 
+  track(onSnapshot(VA_EXTRAS_DOC(), (snap) => {
+    vaExtras = snap.exists() ? snap.data() : {};
+    setVas();
+    renderVas();
+  }, (err) => { console.warn('Could not load settings/vaExtras.', err); }));
   track(onSnapshot(CLIENT_RATES_DOC(), (snap) => {
     clientRates = snap.exists() ? (snap.data().rates ?? {}) : {};
     renderInvoiceRates();
@@ -283,14 +300,19 @@ $('endForm').onsubmit = async (e) => {
   e.preventDefault();
   if (!ending || !$('endDate').value) return;
   try {
-    await setDoc(doc(db, 'allowed', ending.email), pick({ ...vas.get(ending.email), active: false, endDate: $('endDate').value }));
+    const b = writeBatch(db);
+    b.set(doc(db, 'allowed', ending.email), pick({ ...vas.get(ending.email), active: false }));
+    b.set(VA_EXTRAS_DOC(), { endDates: { [ending.email]: $('endDate').value } }, { merge: true });
+    await b.commit();
     $('endDialog').close();
   } catch (err) { showError(err); }
 };
 function reactivate(va) {
   if (!confirm(`Reactivate ${va.name}? They can sign in again, and their last working day is cleared.`)) return;
-  const { endDate, ...rest } = vas.get(va.email);
-  setDoc(doc(db, 'allowed', va.email), pick({ ...rest, active: true })).catch(showError);
+  const b = writeBatch(db);
+  b.set(doc(db, 'allowed', va.email), pick({ ...vas.get(va.email), active: true }));
+  b.set(VA_EXTRAS_DOC(), { endDates: { [va.email]: deleteField() } }, { merge: true });
+  b.commit().catch(showError);
 }
 // Still working on some day of from..to: active, or deactivated with a last day on or after from.
 const workedIn = (va, from) => Boolean(va) && (va.active !== false || (va.endDate && va.endDate >= from));
@@ -427,7 +449,6 @@ $('vaForm').onsubmit = async (e) => {
     name: $('vaName').value.trim(),
     role: $('vaRole').value,
     active: editingVa.active,
-    endDate: vas.get(editingVa.email)?.endDate, // a deactivated VA's last working day; kept
     clientName: $('vaClient').value.trim(),
     position: $('vaPosition').value.trim(),
     phpRate: round2(Number($('vaPhp').value) || 0),
@@ -789,7 +810,7 @@ async function usWeekdayHolidays(from, to) {
 // For a deactivated VA, nothing after their last working day counts.
 function payWithHolidays(allShifts, rate, job, allHolidays, { tz, from, to }) {
   const last = job?.endDate && job.active === false ? job.endDate : to;
-  const holidays = allHolidays.filter((h) => h.day <= last);
+  const holidays = allHolidays.filter((h) => h.day <= last && !(job?.noHolidayPay ?? []).includes(h.day));
   const shifts = allShifts.filter((s) => { const d = dayKey(s.clockIn, tz); return d >= from && d <= to && d <= last; });
   const pay = payFor(shifts, rate, tz);
   const worked = new Set(pay.days.map((d) => d.day));
@@ -813,9 +834,10 @@ function saveJobRates(b, changes) {
   }
   for (const [email, record] of records) b.set(doc(db, 'allowed', email), pick(record));
 }
-// Added to every payslip write. The founder's signature is copied onto the payslip so a VA's own payslip PDF
-// (My payslips) shows it too: VAs can read their payslips but not settings/signature.
-const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp(), ...(signatureUrl ? { signature: signatureUrl } : {}) });
+// Added to every payslip write. Only the fields the database rules allow on a payslip are saved: the time zone is worked
+// out from the client (timeZoneOf) and the signature is read from settings, so neither is stored on the payslip.
+const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp() });
+const slipFields = ({ signature, timeZone, ...rest }) => rest; // drops fields an earlier version added
 
 let paySlips = [];
 let otherSlips = []; // payslips with other dates that share days with the period picked (e.g. made before a client's pay dates changed)
@@ -873,7 +895,7 @@ $('payRateForm').onsubmit = async (e) => {
   button.disabled = true;
   try {
     const b = writeBatch(db);
-    for (const slip of pending) b.set(slipRef(slip), { ...slip, phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
+    for (const slip of pending) b.set(slipRef(slip), { ...slipFields(slip), phpRate: rate, amount: round2(slip.hours * rate), ...stamp() });
     saveJobRates(b, pending.map((slip) => [slipKey(slip), { phpRate: rate }]));
     await b.commit();
     await loadPayroll();
@@ -908,7 +930,7 @@ $('payFxForm').onsubmit = async (e) => {
   try {
     const b = writeBatch(db);
     const rateOf = (slip) => round2(usdOf(slip) * fx);
-    for (const slip of withUsd) b.set(slipRef(slip), { ...slip, phpRate: rateOf(slip), amount: round2(slip.hours * rateOf(slip)), ...stamp() });
+    for (const slip of withUsd) b.set(slipRef(slip), { ...slipFields(slip), phpRate: rateOf(slip), amount: round2(slip.hours * rateOf(slip)), ...stamp() });
     saveJobRates(b, withUsd.map((slip) => [slipKey(slip), { phpRate: rateOf(slip) }]));
     await b.commit();
     try { localStorage.setItem(FX_KEY, String(fx)); } catch { /* not saved: fine */ }
@@ -953,9 +975,20 @@ function payrollRow(slip, bank) {
     daysLoaded = true;
     const info = await payslipDayInfo(slip.email, slip.periodStart, slip.periodEnd);
     const { list, absent } = payslipDays(slip, { ...info, startDate: startDateOf(slip), lateHours: lateHoursOf(slip), endDate: endDateOf(slip) });
+    // On a pending payslip, a paid US holiday can be taken off (e.g. it was not their shift), and put back.
+    const skipped = vas.get(slip.email)?.noHolidayPay ?? [];
+    const usHoliday = new Map(info.holidays.filter((h) => h.country === 'US').map((h) => [h.day, h.name]));
+    const holidayButton = (x) => {
+      if (!pending) return [];
+      if (x.paidHoliday) return [' ', btn("Don't pay this holiday", { onclick: () => setHolidayPay(slip, x.day, false) })];
+      if (skipped.includes(x.day) && usHoliday.has(x.day) && !x.hours) {
+        return [' ', btn('Pay this holiday', { onclick: () => setHolidayPay(slip, x.day, true, usHoliday.get(x.day)) })];
+      }
+      return [];
+    };
     const items = list.map((x) => el('li', { className: x.kind ?? '' },
       `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
-      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : [])));
+      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : []), ...holidayButton(x)));
     dayBox.replaceChildren(
       ...(slip.days?.length ? [] : [el('p', { className: 'muted', textContent: 'No daily breakdown saved for this payslip. Click "Recount hours" at the top to add it.' })]),
       ...(items.length ? [el('ul', {}, ...items)] : []),
@@ -980,9 +1013,40 @@ function payrollRow(slip, bank) {
   return [row, detailsRow];
 }
 
+// Takes a paid US holiday off a pending payslip (pay = false) or puts it back. The day is remembered on the VA's record,
+// so "Recount hours" and client invoices leave it out too.
+async function setHolidayPay(slip, day, pay, name = '') {
+  const va = vas.get(slip.email);
+  if (!va) return;
+  if (!confirm(pay ? `Pay ${slip.name} for the US holiday on ${fmtDay(day)} (${name})? It is billed to the client too.`
+    : `Remove the paid US holiday on ${fmtDay(day)} from ${slip.name}'s payslip? It won't be billed to the client either.`)) return;
+  const job = jobByKey(slipKey(slip));
+  const days = pay
+    ? [...(slip.days ?? []).filter((d) => d.day !== day), { day, hours: job?.dayHours ?? 8, holiday: name }].sort((a, b) => a.day.localeCompare(b.day))
+    : (slip.days ?? []).filter((d) => !(d.day === day && d.holiday));
+  const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
+  const skipped = new Set(va.noHolidayPay ?? []);
+  if (pay) skipped.delete(day); else skipped.add(day);
+  // Saved one after the other, so a refusal from the database rules says which part was refused.
+  try {
+    await setDoc(VA_EXTRAS_DOC(), { noHolidayPay: { [va.email]: [...skipped].sort() } }, { merge: true });
+  } catch (err) {
+    alert('Not saved: the database rules do not let admins save settings/vaExtras. Send your developer this message.');
+    console.warn(err); return;
+  }
+  try {
+    await setDoc(slipRef(slip), { ...slipFields(slip), days, hours, amount: round2(hours * (slip.phpRate || 0)), ...stamp() });
+  } catch (err) {
+    alert('The holiday choice was saved, but the payslip was not updated: the database rules refused the payslip. '
+      + 'Send your developer this message.');
+    console.warn(err);
+  }
+  await loadPayroll().catch(showError);
+}
+
 async function saveSlip(slip) {
   try {
-    await setDoc(slipRef(slip), { ...slip, ...stamp() });
+    await setDoc(slipRef(slip), { ...slipFields(slip), ...stamp() });
     await loadPayroll();
   } catch (err) { showError(err); }
 }
@@ -1048,7 +1112,7 @@ $('payCreateBtn').onclick = async () => {
       if (hours === 0) continue;
       b.set(doc(db, 'payslips', slipId(from, key)), {
         email: job.email, ...(job.first ? {} : { key }), name: job.name, clientName: job.clientName, position: job.position,
-        periodStart: from, periodEnd: to, timeZone, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
+        periodStart: from, periodEnd: to, hours, phpRate: job.phpRate, amount, days, status: 'pending', ...stamp(),
       });
       made += 1;
     }
@@ -1100,7 +1164,7 @@ $('payAllPaidBtn').onclick = async () => {
   try {
     const b = writeBatch(db);
     const paidAt = Timestamp.now();
-    for (const slip of pending) b.set(slipRef(slip), { ...slip, status: 'paid', paidAt, ...stamp() });
+    for (const slip of pending) b.set(slipRef(slip), { ...slipFields(slip), status: 'paid', paidAt, ...stamp() });
     await b.commit();
     await loadPayroll();
   } catch (err) { showError(err); } finally { button.disabled = false; }
@@ -1131,7 +1195,7 @@ $('payRecountBtn').onclick = async () => {
       const timeZone = timeZoneOf(slip.clientName);
       const { hours, amount, days } = payWithHolidays(theirs, slip.phpRate || 0, jobByKey(slipKey(slip)), holidays,
         { tz: timeZone, from: slip.periodStart, to: slip.periodEnd });
-      b.set(slipRef(slip), { ...slip, timeZone, hours, amount, days, ...stamp() });
+      b.set(slipRef(slip), { ...slipFields(slip), hours, amount, days, ...stamp() });
       changed += 1;
     }
     if (changed) await b.commit();
@@ -1161,7 +1225,7 @@ async function loadCompany() {
 $('payCycleForm').onsubmit = async (e) => {
   e.preventDefault();
   try {
-    await setDoc(doc(db, 'settings', 'payCycle'), { anchor: $('coPayAnchor').value });
+    await setDoc(doc(db, 'settings', 'payCycle'), { anchor: $('coPayAnchor').value }, { merge: true });
     payAnchor = $('coPayAnchor').value;
     fillPayPeriods();
     $('payCycleNote').textContent = 'Saved. Pay periods now start from this date.';
@@ -1202,6 +1266,14 @@ async function loadSignature() {
   $('sigPreview').src = signatureUrl ?? '';
   show('sigPreview', !!signatureUrl);
   show('sigNone', !signatureUrl);
+  // VAs can't read settings/signature, but they can read settings/payCycle, so a copy is kept there for the
+  // payslip PDFs they download from My payslips. Best effort: if the rules refuse it, their copy prints unsigned.
+  if (!signatureUrl) return;
+  const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
+  if (cycle?.data()?.signature !== signatureUrl) {
+    await setDoc(doc(db, 'settings', 'payCycle'), { signature: signatureUrl }, { merge: true })
+      .catch((err) => console.warn('Could not copy the signature for VAs.', err));
+  }
 }
 
 // Shrinks an uploaded image to at most 600px wide so it fits in the database.

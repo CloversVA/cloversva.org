@@ -5,12 +5,12 @@ import {
 import {
   Timestamp, collection, deleteDoc, doc, getDoc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { startAdmin } from './admin.js?v=71';
-import { jobForClient, jobsOf, payScheduleOf, schedulePeriods, timeZoneOf } from './clients.js?v=8';
+import { startAdmin } from './admin.js?v=74';
+import { jobForClient, jobsOf, payScheduleOf, schedulePeriods, timeZoneOf } from './clients.js?v=10';
 import { setMyBirthday, startBoard } from './board.js?v=29';
 import { startVaFiles } from './files.js?v=14';
-import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=36';
-import { coeHtml, payslipHtml } from './docs.js?v=34';
+import { myOvertime, overtimeCell, payslipDayInfo, startVaRequests } from './requests.js?v=37';
+import { coeHtml, payslipHtml } from './docs.js?v=35';
 import { auth, db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatPhp, formatUsd, hmFromHours, payFor, zonedToDate,
@@ -34,7 +34,7 @@ function renderMine() {
 
 let me = null; // the signed-in person's allowed/{email} record, kept live
 let myBank = null;
-// The founder's signature for payslip PDFs: saved on each payslip by payroll, or from settings/signature if the rules let VAs read it.
+// The founder's signature for payslip PDFs: from settings/payCycle (a copy admins keep there) or settings/signature.
 let signatureUrl = null;
 let myProfile = null;
 let unsubs = [];
@@ -239,7 +239,7 @@ function renderPayslips() {
     btn.onclick = async () => {
       const w = window.open('', '_blank'); // opened first so pop-up blockers allow it
       const info = await payslipDayInfo(me.email, s.periodStart, s.periodEnd);
-      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, s.signature || signatureUrl, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
+      openDocument(payslipHtml({ ...s, clientName, paidAt: asDate(s.paidAt) }, myBank, signatureUrl, { ...info, startDate: job.startDate, lateHours: job.lateHours }), w);
     };
     const status = s.status === 'paid'
       ? el('span', { className: 'pill paid', textContent: `Paid ${s.paidAt ? fmtDay(dayKey(s.paidAt.toDate(), BUSINESS_TZ)) : ''}` })
@@ -288,6 +288,7 @@ const within = (day, p) => day >= p.start && day <= p.end;
 
 async function loadPayCycle() {
   const cycle = await getDoc(doc(db, 'settings', 'payCycle')).catch(() => null);
+  if (cycle?.data()?.signature) signatureUrl = cycle.data().signature; // the founder's signature for payslip PDFs (copied by admins)
   payAnchor = (cycle?.exists() && cycle.data().anchor) || '2026-10-11';
   watchCurrentPeriod();
 }
@@ -357,8 +358,8 @@ function startVa() {
     renderMine();
   }, showError));
 
-  getDoc(doc(db, 'settings', 'signature')).then((snap) => { signatureUrl = snap.exists() ? snap.data().dataUrl : null; })
-    .catch(() => { signatureUrl = null; }); // not allowed for VAs yet: payslips print without it
+  getDoc(doc(db, 'settings', 'signature')).then((snap) => { if (snap.exists()) signatureUrl = snap.data().dataUrl; })
+    .catch(() => {}); // VAs may not read it: the copy in settings/payCycle (loadPayCycle) is used instead
   mySlips = null; // don't show the previous person's payslips after a sign-out and sign-in
   track(onSnapshot(query(collection(db, 'payslips'), where('email', '==', me.email)), (snap) => {
     mySlips = snap.docs.map((d) => d.data()).sort((a, b) => b.periodStart.localeCompare(a.periodStart));

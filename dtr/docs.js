@@ -1,5 +1,6 @@
 // Printable documents (payslip, invoice, certificate, timesheet), opened in a new tab where
 // the browser's "Save as PDF" turns them into files. Every value goes through esc().
+import { timeZoneOf } from './clients.js?v=10';
 import { dayKey, esc, formatHM, formatPhp, formatUsd, hmFromHours, round2, round3 } from './report.js?v=15';
 
 export const COMPANY = {
@@ -136,7 +137,7 @@ function dailyTable(slip, info = {}) {
     absent ? `Days with no clock-in: <b>${absent}</b>` : '',
     holidayCount ? `Holidays with no clock-in: <b>${holidayCount}</b>` : '',
   ].filter(Boolean);
-  return `<p class="label">Daily hours (${slip.timeZone === 'America/Chicago' ? 'Central Time' : 'Eastern Time'})</p>
+  return `<p class="label">Daily hours (${timeZoneOf(slip.clientName) === 'America/Chicago' ? 'Central Time' : 'Eastern Time'})</p>
 <table class="grid">
   <thead><tr><th>Date</th><th class="num">Hours (H:MM)</th><th>Note</th></tr></thead>
   <tbody>${list.map((r) => `<tr${r.tag ? ` class="${r.kind}"` : ''}><td>${esc(longDate(fromDay(r.day)))}</td>
