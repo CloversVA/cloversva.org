@@ -14,13 +14,20 @@ const NO_HOLIDAY_PAY = [
   { name: /dannica|\bnica\b/i, days: ['2026-11-26'] }, // Thanksgiving 2026: not her shift
 ];
 
+// Days a VA is paid (and billed) as a full shift even though the time clock does not show one, by name.
+// Saved on the payslip's days with note: 'Paid shift', and shown as "Paid shift" instead of "Holiday" or "No clock-in".
+const PAID_DAYS = [
+  { name: /jobelle|labongray/i, days: ['2026-11-27'] }, // Nov 27, 2026: a paid shift, not "Holiday: Bonifacio Day"
+];
+
 export function jobsOf(va) {
   if (!va) return [];
   const roan = NO_LATE_TAG.test(va.name || '');
   // endDate: a deactivated VA's last working day (YYYY-MM-DD), set when they were deactivated.
   // noHolidayPay: US holiday days (YYYY-MM-DD) this VA is not paid or billed for, e.g. not their shift (set in Payroll > Details).
   const base = { email: va.email, name: va.name, role: va.role, active: va.active, endDate: va.endDate || '', noHolidayPay: [...(va.noHolidayPay ?? []),
-    ...NO_HOLIDAY_PAY.filter((x) => x.name.test(va.name || '')).flatMap((x) => x.days)] };
+    ...NO_HOLIDAY_PAY.filter((x) => x.name.test(va.name || '')).flatMap((x) => x.days)],
+    paidDays: PAID_DAYS.filter((x) => x.name.test(va.name || '')).flatMap((x) => x.days) };
   const job = (key, x, extraId = null) => ({
     ...base, key, extraId, first: !extraId,
     clientName: x.clientName || '', position: x.position || '', phpRate: Number(x.phpRate) || 0, usdRate: Number(x.usdRate) || 0,

@@ -4,8 +4,8 @@ import {
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
-} from './clients.js?v=15';
-import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=41';
+} from './clients.js?v=16';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=42';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=43';
+import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=44';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -838,8 +838,13 @@ function payWithHolidays(allShifts, rate, job, allHolidays, { tz, from, to }) {
   const worked = new Set(pay.days.map((d) => d.day));
   const extra = holidays.filter((h) => !worked.has(h.day) && !(job?.startDate && h.day < job.startDate))
     .map((h) => ({ day: h.day, hours: job?.dayHours ?? 8, holiday: h.name }));
-  if (!extra.length) return pay;
-  const days = [...pay.days, ...extra].sort((a, b) => a.day.localeCompare(b.day));
+  // Paid shifts (PAID_DAYS in clients.js): counted as a full shift, or the hours worked if more.
+  const full = job?.dayHours ?? 8;
+  const paidDays = new Set((job?.paidDays ?? []).filter((d) => d >= from && d <= last && !extra.some((h) => h.day === d)));
+  if (!extra.length && !paidDays.size) return pay;
+  const kept = pay.days.map((d) => (paidDays.has(d.day) ? { ...d, hours: Math.max(d.hours, full), note: 'Paid shift' } : d));
+  const added = [...paidDays].filter((d) => !worked.has(d)).map((day) => ({ day, hours: full, note: 'Paid shift' }));
+  const days = [...kept, ...extra, ...added].sort((a, b) => a.day.localeCompare(b.day));
   const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
   return { hours, amount: round2(hours * rate), days };
 }
