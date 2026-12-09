@@ -17,7 +17,7 @@ const NO_HOLIDAY_PAY = [
 // Days a VA is paid (and billed) as a full shift even though the time clock does not show one, by name.
 // Saved on the payslip's days with note: 'Paid shift', and shown as "Paid shift" instead of "Holiday" or "No clock-in".
 const PAID_DAYS = [
-  { name: /jobelle|labongray/i, days: ['2026-11-27'] }, // Nov 27, 2026: a paid shift, not "Holiday: Bonifacio Day"
+  { name: /jobelle|labongray/i, days: ['2026-11-30'] }, // Nov 30, 2026 (Bonifacio Day): a paid shift, not "Holiday: Bonifacio Day"
 ];
 
 export function jobsOf(va) {
