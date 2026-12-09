@@ -1,6 +1,6 @@
 // Printable documents (payslip, invoice, certificate, timesheet), opened in a new tab where
 // the browser's "Save as PDF" turns them into files. Every value goes through esc().
-import { timeZoneOf } from './clients.js?v=15';
+import { timeZoneOf } from './clients.js?v=16';
 import { dayKey, esc, formatHM, formatPhp, formatUsd, hmFromHours, round2, round3 } from './report.js?v=15';
 
 export const COMPANY = {
@@ -108,7 +108,7 @@ const FULL_DAY_HOURS = 8;
 export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', endDate = '', lateHours = FULL_DAY_HOURS } = {}) {
   const rows = new Map((slip.days ?? []).map((x) => [x.day, x.holiday
     ? { hours: x.hours, tag: `Paid US holiday: ${x.holiday}`, kind: 'leave', paidHoliday: true }
-    : { hours: x.hours, tag: '' }]));
+    : x.note ? { hours: x.hours, tag: x.note, kind: 'leave' } : { hours: x.hours, tag: '' }]));
   for (const l of leaves) rows.set(l.day, { hours: rows.get(l.day)?.hours ?? 0, tag: l.label, kind: 'leave' });
   let absent = 0;
   let holidayCount = 0;
