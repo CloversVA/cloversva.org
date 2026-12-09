@@ -1,6 +1,6 @@
 // Printable documents (payslip, invoice, certificate, timesheet), opened in a new tab where
 // the browser's "Save as PDF" turns them into files. Every value goes through esc().
-import { timeZoneOf } from './clients.js?v=16';
+import { timeZoneOf } from './clients.js?v=17';
 import { dayKey, esc, formatHM, formatPhp, formatUsd, hmFromHours, round2, round3 } from './report.js?v=15';
 
 export const COMPANY = {
