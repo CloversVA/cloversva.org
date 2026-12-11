@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=34">
-  <script type="module" src="app.js?v=98"></script>
+  <script type="module" src="app.js?v=99"></script>
 </head>
 <body>
   <header class="topbar">
@@ -410,6 +410,7 @@
             <div class="row" role="group" aria-label="Period">
               <button type="button" data-period="thisBiweek" data-for="inv">This pay period</button>
               <button type="button" data-period="lastBiweek" data-for="inv">Last pay period</button>
+              <button type="button" data-period="nextBiweek" data-for="inv">Next pay period</button>
               <button type="button" data-period="thisMonth" data-for="inv">This month</button>
               <button type="button" data-period="lastMonth" data-for="inv">Last month</button>
             </div>
@@ -419,8 +420,10 @@
               <label>To <input type="date" id="invTo" required></label>
               <label>Due date <input type="date" id="invDue" required></label>
               <button class="primary">Download invoice</button>
+              <button type="button" id="invAdvance">Download advance invoice</button>
             </form>
             <p class="muted">One line per VA with their total hours for the cut-off, at each VA's USD rate below. Weekday US holidays the VA did not work are billed as a full shift, the same as on their payslip.</p>
+            <p class="muted"><b>Advance invoice</b> (e.g. SOS Care Now): pick the client, click <b>Next pay period</b>, then <b>Download advance invoice</b>. It bills each active VA's scheduled hours before the period is worked: every Monday to Friday times a full shift (usually 8 hours), leaving out approved leave. Differences from the hours actually worked go on the next invoice.</p>
           </div>
           <div class="card">
             <h2>VA rates per client (USD)</h2>
@@ -471,7 +474,7 @@
           <div class="card">
             <h2>Leave requests</h2>
             <ol class="steps muted">
-              <li>Click <b>Letter for client</b> to download the leave request letter (PDF) and send it to the VA's client.</li>
+              <li>Click <b>Letter for client</b> to download the leave request letter (PDF) and send it to the VA's client. A VA with more than one client has one button per client (<b>Letter for</b> + the client's name): send each client its own letter, and click <b>Client approved</b> once all of them have approved.</li>
               <li>When the client answers, click <b>Client approved</b> or <b>Client declined</b>.</li>
               <li>After the client approves, click <b>Approve</b> to finish. Declined requests are closed as denied.</li>
             </ol>

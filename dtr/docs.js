@@ -229,7 +229,8 @@ ${footer}`);
 }
 
 // lines: [{name, position, usdRate, hours}], one per VA with their total for the cut-off. No bank details are printed.
-export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, dueDate, lines, signatureUrl }) {
+// advance: true for an invoice sent before the period, billing each VA's scheduled hours (see the advance invoice in admin.js).
+export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, dueDate, lines, signatureUrl, advance = false }) {
   const cutOff = periodText(periodStart, periodEnd);
   const rows = lines.map((l) => {
     const total = round3(l.hours * l.usdRate);
@@ -238,18 +239,23 @@ export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, d
   }).join('');
   const hours = round2(lines.reduce((s, l) => s + l.hours, 0));
   const amount = round3(lines.reduce((s, l) => s + round3(l.hours * l.usdRate), 0));
-  return page(invoiceFileName(clientName, periodStart, periodEnd), `
+  const title = invoiceFileName(clientName, periodStart, periodEnd).replace(' Invoice - ', advance ? ' Advance Invoice - ' : ' Invoice - ');
+  return page(title, `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
+${advance ? '<h1>ADVANCE INVOICE</h1>' : ''}
 <table class="meta" style="margin-top:24px;width:100%">
   <tr><td class="label">Invoice date :</td><td>${esc(longDate(invoiceDate))}</td><td class="label">Bill to</td></tr>
   <tr><td class="label">Due date :</td><td>${esc(longDate(dueDate))}</td><td>${esc(clientName)}</td></tr>
-  <tr><td class="label">Cut-off :</td><td>${esc(cutOff)}</td><td></td></tr>
+  <tr><td class="label">${advance ? 'Service period :' : 'Cut-off :'}</td><td>${esc(cutOff)}</td><td></td></tr>
 </table>
 <table class="grid">
-  <thead><tr><th>Name</th><th>Position</th><th class="num">Rate ($)</th><th>Cut-off period</th><th class="num">Total hrs.</th><th class="num">Total ($)</th></tr></thead>
+  <thead><tr><th>Name</th><th>Position</th><th class="num">Rate ($)</th><th>${advance ? 'Service period' : 'Cut-off period'}</th><th class="num">${advance ? 'Scheduled hrs.' : 'Total hrs.'}</th><th class="num">Total ($)</th></tr></thead>
   <tbody>${rows || '<tr><td colspan="6">No hours in this period.</td></tr>'}</tbody>
   <tfoot><tr><td colspan="4">TOTAL</td><td class="num">${hours.toFixed(2)}</td><td class="num">${esc(formatUsd(amount))}</td></tr></tfoot>
 </table>
+${advance ? `<p>This invoice is billed in advance for the service period above. Hours are each VA's scheduled shifts
+(Monday to Friday, a full shift a day, approved leave left out). Any difference from the hours actually worked (unpaid
+leave, absences or approved overtime) will be adjusted on the next invoice.</p>` : ''}
 ${signBlock(signatureUrl)}
 <p class="label" style="margin-top:24px">Terms and conditions</p>
 <p>Please make the payment by the due date. We accept cloud-based financial operations platforms such as Wise Transfer and Bill.com.</p>
