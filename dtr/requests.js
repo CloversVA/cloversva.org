@@ -4,7 +4,8 @@
 import {
   collection, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
-import { leaveLetterHtml } from './docs.js?v=43';
+import { jobsOf } from './clients.js?v=17';
+import { leaveLetterHtml } from './docs.js?v=44';
 import { db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, LEAVE_NOTICE_DAYS, MAX_SHIFT_HOURS, addDays, dayKey, formatHM, leaveNoticeOk,
@@ -129,18 +130,19 @@ $('otForm').onsubmit = async (e) => {
 
 // ---------- Admin ----------
 
-// Opens the letter (from CloversVA Admin; requester: the VA; recipient: the VA's client) and marks it sent.
-async function sendLetter(r, admin, vaLookup, vaFullName) {
-  const va = vaLookup(r.email) ?? {};
-  if (!va.clientName) { alert(`Assign a client to ${r.name} first (Employee demographics > Edit).`); return; }
+// Opens the letter (from CloversVA Admin; requester: the VA; recipient: one of the VA's clients) and marks it sent.
+// A VA with more than one client gets one letter per client (job: that client's details from jobsOf).
+// Only the first letter sent marks the request "With client"; the others just open the letter.
+async function sendLetter(r, admin, job, vaFullName) {
+  if (!job?.clientName) { alert(`Assign a client to ${r.name} first (Employee demographics > Edit).`); return; }
   const tab = window.open('', '_blank');
   try {
     openDocument(leaveLetterHtml({
       request: { ...r, requestedAt: r.requestedAt.toDate(), typeLabel: TYPE_LABEL[r.type] },
-      va: { fullName: await vaFullName(r.email), position: va.position, clientName: va.clientName },
+      va: { fullName: await vaFullName(r.email), position: job.position, clientName: job.clientName },
     }), tab);
     if (r.status === 'pending' && !r.clientStatus) {
-      await updateDoc(doc(db, 'leaveRequests', r.id), { clientStatus: 'sent', clientName: va.clientName, sentBy: admin.email, sentAt: serverTimestamp() });
+      await updateDoc(doc(db, 'leaveRequests', r.id), { clientStatus: 'sent', clientName: job.clientName, sentBy: admin.email, sentAt: serverTimestamp() });
     }
   } catch (err) { tab?.close(); showError(err); }
 }
@@ -192,12 +194,17 @@ function renderLeave(snap, admin, vaLookup, vaFullName) {
   show('leaveCount', waiting > 0);
   show('leaveEmpty', rows.length === 0);
   $('leaveRows').replaceChildren(...rows.map((r) => {
-    const client = vaLookup(r.email)?.clientName || '';
-    const letter = el('button', { textContent: 'Letter for client', onclick: () => sendLetter(r, admin, vaLookup, vaFullName) });
-    const actions = r.status !== 'pending' ? [letter] : [letter, ' '];
+    // One letter button per client the VA works for (most VAs have one).
+    const jobs = jobsOf(vaLookup(r.email)).filter((j) => j.clientName);
+    const client = jobs.map((j) => j.clientName).join(', ');
+    const letters = (jobs.length ? jobs : [null]).flatMap((job) => [el('button', {
+      textContent: jobs.length > 1 ? `Letter for ${job.clientName}` : 'Letter for client',
+      onclick: () => sendLetter(r, admin, job, vaFullName),
+    }), ' ']);
+    const actions = r.status !== 'pending' ? letters.slice(0, -1) : letters;
     if (r.status === 'pending' && r.clientStatus !== 'approved') {
       actions.push(
-        el('button', { textContent: 'Client approved', onclick: () => clientDecision(r, 'approved', admin) }), ' ',
+        el('button', { textContent: 'Client approved', title: jobs.length > 1 ? 'Click once every client has approved' : '', onclick: () => clientDecision(r, 'approved', admin) }), ' ',
         el('button', { textContent: 'Client declined', onclick: () => confirm(`Record that the client declined ${r.name}'s request? It will be denied.`) && clientDecision(r, 'declined', admin) }), ' ',
       );
     }

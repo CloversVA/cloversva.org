@@ -5,7 +5,7 @@ import {
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
 } from './clients.js?v=17';
-import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=43';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=44';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=1';
@@ -15,7 +15,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=45';
+import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=46';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -137,9 +137,12 @@ export function startAdmin(signedIn, track) {
 const lastKind = {}; // the period button last clicked on each screen, so changing the client can move to its pay period
 function setPeriod(prefix, kind) {
   lastKind[prefix] = kind;
-  if (kind === 'thisBiweek' || kind === 'lastBiweek') {
-    const [current, previous] = schedulePeriods(payScheduleOf($(`${prefix}Client`).value, payAnchor), calendarToday(BUSINESS_TZ), 1);
-    const p = kind === 'thisBiweek' ? current : previous;
+  if (kind === 'thisBiweek' || kind === 'lastBiweek' || kind === 'nextBiweek') {
+    const schedule = payScheduleOf($(`${prefix}Client`).value, payAnchor);
+    const [current, previous] = schedulePeriods(schedule, calendarToday(BUSINESS_TZ), 1);
+    // Next pay period: the period holding the day after this one ends (for advance invoices).
+    const [ey, em, ed] = current.end.split('-').map(Number);
+    const p = { thisBiweek: current, lastBiweek: previous }[kind] ?? schedulePeriods(schedule, new Date(ey, em - 1, ed + 1), 0)[0];
     [$(`${prefix}From`).value, $(`${prefix}To`).value] = [p.start, p.end];
     return;
   }
@@ -147,17 +150,22 @@ function setPeriod(prefix, kind) {
   $(`${prefix}From`).value = toDateInput(from);
   $(`${prefix}To`).value = toDateInput(to);
 }
-const followsPayPeriod = (prefix) => lastKind[prefix] === 'thisBiweek' || lastKind[prefix] === 'lastBiweek';
+const followsPayPeriod = (prefix) => ['thisBiweek', 'lastBiweek', 'nextBiweek'].includes(lastKind[prefix]);
 
 const AFTER_PERIOD = { ts: () => runTimesheet(), inv: () => setInvoiceDue() };
 
 // Starting due date on Client invoices (it can still be changed by hand). Good Life is due the Friday of the week
 // after its pay period ends (period 11/22 to 12/05/2026 is due Friday 12/11/2026); every other client, today + 7 days.
+// After "Next pay period" (an advance invoice), the day before that period starts, or today + 7 days if that is sooner.
 const isGoodLife = (client) => /good\s*life/i.test(client || '');
 function setInvoiceDue() {
   let due = calendarToday(BUSINESS_TZ); due.setDate(due.getDate() + 7);
   const to = $('invTo').value;
-  if (isGoodLife($('invClient').value) && to) {
+  if (lastKind.inv === 'nextBiweek' && $('invFrom').value) {
+    const [y, m, d] = $('invFrom').value.split('-').map(Number);
+    const before = new Date(y, m - 1, d - 1);
+    if (before < due) due = before;
+  } else if (isGoodLife($('invClient').value) && to) {
     const [y, m, d] = to.split('-').map(Number);
     due = new Date(y, m - 1, d + 1); // the day after the period ends (a Sunday for a pay period)...
     due.setDate(due.getDate() + ((5 - due.getDay() + 7) % 7)); // ...then the first Friday from there
@@ -1435,6 +1443,34 @@ $('invForm').onsubmit = async (e) => {
     }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
     openDocument(invoiceHtml({
       clientName: client, periodStart: $('invFrom').value, periodEnd: $('invTo').value, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`), lines, signatureUrl,
+    }));
+  } catch (err) { showError(err); }
+};
+
+// Advance invoice: bills a period before it is worked, for each VA's scheduled hours instead of their logged hours.
+// Scheduled = every Monday to Friday in the period (weekday US holidays included, as they are billed as a full shift
+// anyway) times the VA's full shift for this client (usually 8 h), from their start date, leaving out approved leave and
+// absence days and holidays marked "Don't pay this holiday". Only active VAs of the client are listed. First asked for
+// SOS Care Now, but it works for any client. Differences from the hours actually worked go on the next invoice.
+const isWeekday = (day) => ![0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay());
+$('invAdvance').onclick = async () => {
+  if (!$('invForm').reportValidity()) return;
+  const client = $('invClient').value;
+  const from = $('invFrom').value; const to = $('invTo').value;
+  if (to < from) { alert('"To" must be on or after "From".'); return; }
+  try {
+    const jobs = allJobs().filter((j) => j.clientName === client && j.active !== false);
+    const lines = await Promise.all(jobs.map(async (job) => {
+      const off = new Set([...(await leaveDaysFor(job.email, from, to)).map((l) => l.day), ...job.noHolidayPay]);
+      let days = 0;
+      for (let day = from; day <= to; day = nextDay(day)) {
+        if (isWeekday(day) && !off.has(day) && !(job.startDate && day < job.startDate)) days += 1;
+      }
+      return { email: job.email, hours: days * job.dayHours, name: job.name, position: job.position, usdRate: clientRateOf(job.key) };
+    }));
+    openDocument(invoiceHtml({
+      clientName: client, periodStart: from, periodEnd: to, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`),
+      lines: lines.filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name)), signatureUrl, advance: true,
     }));
   } catch (err) { showError(err); }
 };
