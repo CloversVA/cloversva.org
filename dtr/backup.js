@@ -15,7 +15,7 @@ const COLLECTIONS = [
 ];
 // Records keyed by a person's email: if listing the whole collection is blocked, each one is read by email.
 const BY_EMAIL = ['profiles', 'bank', 'prefs', 'status'];
-const SETTINGS_IDS = ['company', 'payCycle', 'signature', 'clientRates'];
+const SETTINGS_IDS = ['company', 'payCycle', 'signature', 'clientRates', 'invoiceNumbers'];
 
 // Firestore values that JSON can't hold are saved with a "__type" tag so they can be put back exactly.
 function plain(v) {

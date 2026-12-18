@@ -1,21 +1,22 @@
 import {
-  Timestamp, collection, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, orderBy, query, serverTimestamp, setDoc, updateDoc, where,
+  Timestamp, collection, deleteDoc, deleteField, doc, getDoc, getDocs, onSnapshot, orderBy, query, runTransaction, serverTimestamp, setDoc,
+  updateDoc, where,
   writeBatch,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
 } from './clients.js?v=17';
-import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=45';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=46';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
-import { downloadBackup } from './backup.js?v=2';
+import { downloadBackup } from './backup.js?v=3';
 import { db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, matchesName,
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=47';
+import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=48';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -1473,16 +1474,46 @@ async function workedInvoiceLines(client, from, to) {
   }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+// Invoice numbers (asked for 12/18/2026): INV-<year>-0001, counting up through the year, for regular and advance
+// invoices. A number belongs to one invoice (kind + client + period), so downloading the same invoice again shows the
+// same number. Kept in settings/invoiceNumbers: last = { year: last number used }, issued = { invoice key: number }.
+const INVOICE_NUMBERS_DOC = () => doc(db, 'settings', 'invoiceNumbers');
+const clientSlug = (client) => client.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+async function invoiceNumberFor(kind, client, from, to) {
+  const key = `${kind}_${clientSlug(client)}_${from}_${to}`;
+  return runTransaction(db, async (t) => {
+    const snap = await t.get(INVOICE_NUMBERS_DOC());
+    const data = snap.exists() ? snap.data() : {};
+    if (data.issued?.[key]) return data.issued[key];
+    const year = String(calendarToday(BUSINESS_TZ).getFullYear());
+    const n = (data.last?.[year] ?? 0) + 1;
+    const number = `INV-${year}-${String(n).padStart(4, '0')}`;
+    t.set(INVOICE_NUMBERS_DOC(), { last: { [year]: n }, issued: { [key]: number } }, { merge: true });
+    return number;
+  });
+}
+// The invoice still opens if the number can't be saved, with a warning, rather than not at all.
+const numberOrWarn = (kind, client, from, to) => invoiceNumberFor(kind, client, from, to).catch((err) => {
+  console.warn(err);
+  setTimeout(() => alert(`This invoice has no invoice number: it could not be saved (${err.message}).`), 0);
+  return '';
+});
+
+// The tab is opened right at the click (before anything is loaded) so pop-up blockers allow it.
 $('invForm').onsubmit = async (e) => {
   e.preventDefault();
   const client = $('invClient').value;
   if (!client) { alert('Assign a client to a VA first (Employee demographics > Edit).'); return; }
+  const from = $('invFrom').value; const to = $('invTo').value;
+  const w = window.open('', '_blank');
+  if (!w) { showError({ message: 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' }); return; }
+  w.document.write('<p style="font-family:sans-serif">Preparing the invoice…</p>');
   try {
-    const lines = await workedInvoiceLines(client, $('invFrom').value, $('invTo').value);
+    const [lines, invoiceNo] = await Promise.all([workedInvoiceLines(client, from, to), numberOrWarn('inv', client, from, to)]);
     openDocument(invoiceHtml({
-      clientName: client, periodStart: $('invFrom').value, periodEnd: $('invTo').value, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`), lines, signatureUrl,
-    }));
-  } catch (err) { showError(err); }
+      clientName: client, periodStart: from, periodEnd: to, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`), lines, signatureUrl, invoiceNo,
+    }), w);
+  } catch (err) { w.close(); showError(err); }
 };
 
 // Advance invoice: bills a period before it is worked, for each VA's scheduled hours instead of their logged hours.
@@ -1499,7 +1530,7 @@ const fromDayText = (day) => new Date(`${day}T00:00`);
 // A saved invoice is marked adjustedIn: <id of the invoice that adjusted it>, so it is never adjusted twice. A period that
 // is not over yet when the next invoice is made is adjusted on the one after. Needs the advanceInvoices rule (admins only).
 const CARRIES_OVER = /sos\s*care\s*now/i;
-const advanceId = (client, from, to) => `${client.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}_${from}_${to}`;
+const advanceId = (client, from, to) => `${clientSlug(client)}_${from}_${to}`;
 
 // Adjustment lines for the client's earlier advance invoices whose period is over and not yet adjusted (or adjusted
 // by this same invoice, when it is made again). Returns { adjustments, adjusted: [record ids], notOver: [records] }.
@@ -1545,9 +1576,10 @@ $('invAdvance').onclick = async () => {
   const w = window.open('', '_blank');
   if (!w) { showError({ message: 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' }); return; }
   if (s && !remake) {
+    const invoiceNo = await numberOrWarn('adv', client, from, to);
     openDocument(invoiceHtml({
       clientName: client, periodStart: from, periodEnd: to, invoiceDate: fromDayText(s.madeOn), dueDate: fromDayText(s.dueDate),
-      lines: s.lines ?? [], adjustments: s.adjustments ?? [], signatureUrl, advance: true,
+      lines: s.lines ?? [], adjustments: s.adjustments ?? [], signatureUrl, advance: true, invoiceNo,
     }), w);
     return;
   }
@@ -1586,7 +1618,7 @@ $('invAdvance').onclick = async () => {
     }
     openDocument(invoiceHtml({
       clientName: client, periodStart: from, periodEnd: to, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`),
-      lines, adjustments, signatureUrl, advance: true,
+      lines, adjustments, signatureUrl, advance: true, invoiceNo: await numberOrWarn('adv', client, from, to),
     }), w);
     if (notes.length) alert(notes.join('\n\n'));
   } catch (err) { w.close(); showError(err); }

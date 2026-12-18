@@ -5,7 +5,7 @@ import {
   collection, doc, getDocs, onSnapshot, query, serverTimestamp, setDoc, updateDoc, where,
 } from 'https://www.gstatic.com/firebasejs/13.0.0/firebase-firestore.js';
 import { jobsOf } from './clients.js?v=17';
-import { leaveLetterHtml } from './docs.js?v=45';
+import { leaveLetterHtml } from './docs.js?v=46';
 import { db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, LEAVE_NOTICE_DAYS, MAX_SHIFT_HOURS, addDays, dayKey, formatHM, leaveNoticeOk,
