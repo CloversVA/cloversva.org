@@ -356,6 +356,7 @@ $('jobForm').onsubmit = async (e) => {
   try {
     await setDoc(doc(db, 'allowed', va.email), pick(record));
     $('jobDialog').close();
+    await applyRatesToPending(va.email, record);
   } catch (err) {
     if (err.code === 'permission-denied') {
       showError({ message: 'Not saved: the database rules do not allow a second client on the same email yet. The Firestore rule for "allowed" needs to accept the extraClients field.' });
@@ -470,6 +471,7 @@ $('vaForm').onsubmit = async (e) => {
   };
   try {
     await setDoc(doc(db, 'allowed', editingVa.email), pick(record));
+    await applyRatesToPending(editingVa.email, record);
     const fullName = $('vaFullName').value.trim();
     if (editingProfile && fullName && fullName !== editingProfile.fullName) {
       await updateDoc(doc(db, 'profiles', editingVa.email), { fullName });
@@ -869,6 +871,32 @@ function saveJobRates(b, changes) {
   }
   for (const [email, record] of records) b.set(doc(db, 'allowed', email), pick(record));
 }
+// After a VA's PHP rate is changed in Employee demographics, their pending payslips (VA invoices) use the new rate too,
+// so the amounts match without clicking anything else. Paid payslips are never changed. record: the VA's saved allowed record.
+async function applyRatesToPending(email, record) {
+  try {
+    await updatePendingRates(email, record);
+  } catch (err) {
+    alert(`Saved, but the pending payslips in VA invoices were not updated to the new rate (${err.message}). Click "Recount hours" there to update them.`);
+  }
+}
+async function updatePendingRates(email, record) {
+  const jobs = jobsOf({ ...record, email });
+  const snap = await getDocs(query(collection(db, 'payslips'), where('email', '==', email)));
+  const b = writeBatch(db);
+  let changed = 0;
+  for (const slip of snap.docs.map((d) => d.data()).filter((x) => x.status === 'pending')) {
+    const rate = jobs.find((j) => j.key === slipKey(slip))?.phpRate;
+    if (!(rate > 0) || rate === slip.phpRate) continue;
+    b.set(slipRef(slip), { ...slipFields(slip), phpRate: rate, amount: round2((slip.hours || 0) * rate), ...stamp() });
+    changed += 1;
+  }
+  if (changed) {
+    await b.commit();
+    if ($('payFrom').value) await loadPayroll();
+  }
+}
+
 // Added to every payslip write. Only the fields the database rules allow on a payslip are saved: the time zone is worked
 // out from the client (timeZoneOf) and the signature is read from settings, so neither is stored on the payslip.
 const stamp = () => ({ updatedBy: me.email, updatedAt: serverTimestamp() });
@@ -1207,7 +1235,7 @@ $('payAllPaidBtn').onclick = async () => {
 };
 
 // Recounts every pending payslip shown (all clients, or the one picked) from the latest time clock records,
-// for example after fixing or adding a shift or approving overtime. Paid payslips are never changed.
+// for example after fixing or adding a shift or approving overtime, at each VA's current PHP rate. Paid payslips are never changed.
 $('payRecountBtn').onclick = async () => {
   const client = $('payClient').value;
   const pending = paySlips.filter((s) => s.status === 'pending' && (!client || s.clientName === client));
@@ -1229,9 +1257,10 @@ $('payRecountBtn').onclick = async () => {
       const gone = !jobByKey(slipKey(slip));
       const theirs = shifts.filter((x) => x.email === slip.email && (gone ? x.client === slip.clientName : jobsForShift(vas.get(x.email), x.client).some((j) => j.key === slipKey(slip))));
       const timeZone = timeZoneOf(slip.clientName);
-      const { hours, amount, days } = payWithHolidays(theirs, slip.phpRate || 0, jobByKey(slipKey(slip)), holidays,
+      const rate = jobByKey(slipKey(slip))?.phpRate || slip.phpRate || 0; // the VA's current PHP rate (Employee demographics)
+      const { hours, amount, days } = payWithHolidays(theirs, rate, jobByKey(slipKey(slip)), holidays,
         { tz: timeZone, from: slip.periodStart, to: slip.periodEnd });
-      b.set(slipRef(slip), { ...slipFields(slip), hours, amount, days, ...stamp() });
+      b.set(slipRef(slip), { ...slipFields(slip), phpRate: rate, hours, amount, days, ...stamp() });
       changed += 1;
     }
     if (changed) await b.commit();
@@ -1432,9 +1461,10 @@ $('invForm').onsubmit = async (e) => {
     // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
     // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
     // Deactivated VAs are left off, unless their last working day is in the range: then only days up to it count.
+    // Admins (the founder) are never billed to a client, even if they have a client set or clocked in for one.
     const emails = new Set([...shifts.map((s) => s.email),
       ...allJobs().filter((j) => j.clientName === client).map((j) => j.email)]
-      .filter((email) => workedIn(vas.get(email), from)));
+      .filter((email) => workedIn(vas.get(email), from) && vas.get(email)?.role !== 'admin'));
     const lines = [...emails].map((email) => {
       const job = jobForClient(vas.get(email), client); // this VA's details for this client
       const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
@@ -1450,7 +1480,7 @@ $('invForm').onsubmit = async (e) => {
 // Advance invoice: bills a period before it is worked, for each VA's scheduled hours instead of their logged hours.
 // Scheduled = every Monday to Friday in the period (weekday US holidays included, as they are billed as a full shift
 // anyway) times the VA's full shift for this client (usually 8 h), from their start date, leaving out approved leave and
-// absence days and holidays marked "Don't pay this holiday". Only active VAs of the client are listed. First asked for
+// absence days and holidays marked "Don't pay this holiday". Only active VAs of the client are listed (no admins). First asked for
 // SOS Care Now, but it works for any client. Differences from the hours actually worked go on the next invoice.
 const isWeekday = (day) => ![0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay());
 $('invAdvance').onclick = async () => {
@@ -1459,7 +1489,7 @@ $('invAdvance').onclick = async () => {
   const from = $('invFrom').value; const to = $('invTo').value;
   if (to < from) { alert('"To" must be on or after "From".'); return; }
   try {
-    const jobs = allJobs().filter((j) => j.clientName === client && j.active !== false);
+    const jobs = allJobs().filter((j) => j.clientName === client && j.active !== false && j.role !== 'admin'); // admins are never billed
     const lines = await Promise.all(jobs.map(async (job) => {
       const off = new Set([...(await leaveDaysFor(job.email, from, to)).map((l) => l.day), ...job.noHolidayPay]);
       let days = 0;
