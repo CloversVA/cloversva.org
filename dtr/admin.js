@@ -5,17 +5,17 @@ import {
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
 } from './clients.js?v=17';
-import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=44';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=45';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
-import { downloadBackup } from './backup.js?v=1';
+import { downloadBackup } from './backup.js?v=2';
 import { db } from './firebase.js?v=2';
 import {
   BUSINESS_TZ, calendarToday, dayKey, formatDuration, formatHM, formatPhp, formatUsd, hmFromHours, matchesName,
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=46';
+import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=47';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -109,6 +109,10 @@ export function startAdmin(signedIn, track) {
     renderInvoiceRates();
   }, (err) => { console.warn('Could not load client rates; using Employee demographics rates.', err); }));
 
+  track(onSnapshot(collection(db, 'advanceInvoices'), (snap) => {
+    advanceSaved = new Map(snap.docs.map((d) => [d.id, { id: d.id, ...d.data() }]));
+    advanceError = null;
+  }, (err) => { advanceError = err; console.warn('Could not load saved advance invoices (advanceInvoices rule missing?).', err); }));
   track(onSnapshot(collection(db, 'coeRequests'), renderCoeRequests, showError));
   startAdminRequests(me, track, async (ids) => new Map(await Promise.all(ids.map(async (id) => {
     const snap = await getDoc(doc(db, 'entries', id));
@@ -1449,28 +1453,32 @@ async function approveCoe(r, button) {
   } catch (err) { showError(err); button.disabled = false; }
 }
 
+// Each VA's hours actually worked for a client in from..to, as invoice lines [{ email, hours, name, position, usdRate }].
+// Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
+async function workedInvoiceLines(client, from, to) {
+  const tz = timeZoneOf(client); // the client's days: Central Time for Good Life and SOS Care Now
+  const [all, holidays] = await Promise.all([fetchPayShifts(from, to), usWeekdayHolidays(from, to)]);
+  const shifts = all.filter((s) => countsFor(s, client));
+  // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
+  // Deactivated VAs are left off, unless their last working day is in the range: then only days up to it count.
+  // Admins (the founder) are never billed to a client, even if they have a client set or clocked in for one.
+  const emails = new Set([...shifts.map((s) => s.email),
+    ...allJobs().filter((j) => j.clientName === client).map((j) => j.email)]
+    .filter((email) => workedIn(vas.get(email), from) && vas.get(email)?.role !== 'admin'));
+  return [...emails].map((email) => {
+    const job = jobForClient(vas.get(email), client); // this VA's details for this client
+    const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
+    const { hours } = payWithHolidays(shifts.filter((s) => s.email === email), 0, job, forThisClient ? holidays : [], { tz, from, to });
+    return { email, hours, name: job?.name ?? email, position: job?.position ?? '', usdRate: job ? clientRateOf(job.key) : 0 };
+  }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
+}
+
 $('invForm').onsubmit = async (e) => {
   e.preventDefault();
   const client = $('invClient').value;
   if (!client) { alert('Assign a client to a VA first (Employee demographics > Edit).'); return; }
   try {
-    const from = $('invFrom').value; const to = $('invTo').value;
-    const tz = timeZoneOf(client); // the client's days: Central Time for Good Life and SOS Care Now
-    const [all, holidays] = await Promise.all([fetchPayShifts(from, to), usWeekdayHolidays(from, to)]);
-    const shifts = all.filter((s) => countsFor(s, client));
-    // Every VA who worked for this client, plus its other active VAs (they may only have a paid US holiday in the range).
-    // Hours are added up the same way as on payslips, weekday US holidays included, so the client is billed for them too.
-    // Deactivated VAs are left off, unless their last working day is in the range: then only days up to it count.
-    // Admins (the founder) are never billed to a client, even if they have a client set or clocked in for one.
-    const emails = new Set([...shifts.map((s) => s.email),
-      ...allJobs().filter((j) => j.clientName === client).map((j) => j.email)]
-      .filter((email) => workedIn(vas.get(email), from) && vas.get(email)?.role !== 'admin'));
-    const lines = [...emails].map((email) => {
-      const job = jobForClient(vas.get(email), client); // this VA's details for this client
-      const forThisClient = job?.clientName === client; // holidays are only added for a VA who still has this client
-      const { hours } = payWithHolidays(shifts.filter((s) => s.email === email), 0, job, forThisClient ? holidays : [], { tz, from, to });
-      return { email, hours, name: job?.name ?? email, position: job?.position ?? '', usdRate: job ? clientRateOf(job.key) : 0 };
-    }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
+    const lines = await workedInvoiceLines(client, $('invFrom').value, $('invTo').value);
     openDocument(invoiceHtml({
       clientName: client, periodStart: $('invFrom').value, periodEnd: $('invTo').value, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`), lines, signatureUrl,
     }));
@@ -1481,28 +1489,107 @@ $('invForm').onsubmit = async (e) => {
 // Scheduled = every Monday to Friday in the period (weekday US holidays included, as they are billed as a full shift
 // anyway) times the VA's full shift for this client (usually 8 h), from their start date, leaving out approved leave and
 // absence days and holidays marked "Don't pay this holiday". Only active VAs of the client are listed (no admins). First asked for
-// SOS Care Now, but it works for any client. Differences from the hours actually worked go on the next invoice.
+// SOS Care Now, but it works for any client.
 const isWeekday = (day) => ![0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay());
+const fromDayText = (day) => new Date(`${day}T00:00`);
+
+// Carry-over (SOS Care Now only, asked for 12/18/2026): each advance invoice is saved in Firestore advanceInvoices.
+// Once its period is over, the next advance invoice for that client adds an adjustment line per VA: hours actually
+// worked minus hours billed in advance (absences and unpaid leave come out negative, approved overtime positive).
+// A saved invoice is marked adjustedIn: <id of the invoice that adjusted it>, so it is never adjusted twice. A period that
+// is not over yet when the next invoice is made is adjusted on the one after. Needs the advanceInvoices rule (admins only).
+const CARRIES_OVER = /sos\s*care\s*now/i;
+const advanceId = (client, from, to) => `${client.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-')}_${from}_${to}`;
+
+// Adjustment lines for the client's earlier advance invoices whose period is over and not yet adjusted (or adjusted
+// by this same invoice, when it is made again). Returns { adjustments, adjusted: [record ids], notOver: [records] }.
+let advanceSaved = new Map(); // advanceInvoices, kept live (id -> record)
+let advanceError = null; // set when they can't be read, e.g. the Firestore rule isn't added yet
+async function carryOverFor(client, id, from) {
+  const today = dayKey(new Date(), timeZoneOf(client));
+  const earlier = [...advanceSaved.values()]
+    .filter((r) => r.client === client && r.id !== id && r.to < from && (!r.adjustedIn || r.adjustedIn === id))
+    .sort((a, b) => a.from.localeCompare(b.from));
+  const ready = earlier.filter((r) => r.to < today);
+  const adjustments = [];
+  for (const r of ready) {
+    const worked = new Map((await workedInvoiceLines(client, r.from, r.to)).map((l) => [l.email, l]));
+    const billed = new Map((r.lines ?? []).map((l) => [l.email, l]));
+    for (const email of new Set([...billed.keys(), ...worked.keys()])) {
+      const b = billed.get(email); const w = worked.get(email);
+      const hours = round2((w?.hours ?? 0) - (b?.hours ?? 0));
+      if (Math.abs(hours) < 0.01) continue;
+      const info = b ?? w; // the rate billed in advance, so the difference is billed at the same rate
+      adjustments.push({ email, hours, name: info.name, position: info.position || '', usdRate: info.usdRate, periodStart: r.from, periodEnd: r.to });
+    }
+  }
+  adjustments.sort((a, b) => a.periodStart.localeCompare(b.periodStart) || a.name.localeCompare(b.name));
+  return { adjustments, adjusted: ready.map((r) => r.id), notOver: earlier.filter((r) => r.to >= today) };
+}
+
+// The tab is opened right at the click (before anything is loaded) so pop-up blockers allow it.
 $('invAdvance').onclick = async () => {
   if (!$('invForm').reportValidity()) return;
   const client = $('invClient').value;
   const from = $('invFrom').value; const to = $('invTo').value;
   if (to < from) { alert('"To" must be on or after "From".'); return; }
+  const carry = CARRIES_OVER.test(client);
+  const id = advanceId(client, from, to);
+  const s = carry ? advanceSaved.get(id) : null;
+  if (s?.adjustedIn) {
+    alert(`The advance invoice for ${rangeText(from, to)} was made on ${fmtDay(s.madeOn)}, and its differences are already on a later invoice, so it can't be made again. Opening the saved one as it was made.`);
+  }
+  const remake = s && !s.adjustedIn && confirm(`An advance invoice for ${client}, ${rangeText(from, to)}, was already made on ${fmtDay(s.madeOn)}.\n\n`
+    + 'OK: make it again with today\'s figures and replace the saved one (the next invoice\'s adjustment will use the new figures).\n'
+    + 'Cancel: open the saved one exactly as it was made.');
+  const w = window.open('', '_blank');
+  if (!w) { showError({ message: 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' }); return; }
+  if (s && !remake) {
+    openDocument(invoiceHtml({
+      clientName: client, periodStart: from, periodEnd: to, invoiceDate: fromDayText(s.madeOn), dueDate: fromDayText(s.dueDate),
+      lines: s.lines ?? [], adjustments: s.adjustments ?? [], signatureUrl, advance: true,
+    }), w);
+    return;
+  }
+  w.document.write('<p style="font-family:sans-serif">Preparing the invoice…</p>');
+  const notes = [];
   try {
     const jobs = allJobs().filter((j) => j.clientName === client && j.active !== false && j.role !== 'admin'); // admins are never billed
-    const lines = await Promise.all(jobs.map(async (job) => {
+    const lines = (await Promise.all(jobs.map(async (job) => {
       const off = new Set([...(await leaveDaysFor(job.email, from, to)).map((l) => l.day), ...job.noHolidayPay]);
       let days = 0;
       for (let day = from; day <= to; day = nextDay(day)) {
         if (isWeekday(day) && !off.has(day) && !(job.startDate && day < job.startDate)) days += 1;
       }
-      return { email: job.email, hours: days * job.dayHours, name: job.name, position: job.position, usdRate: clientRateOf(job.key) };
-    }));
+      return { email: job.email, hours: days * job.dayHours, name: job.name, position: job.position || '', usdRate: clientRateOf(job.key) };
+    }))).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
+    let adjustments = [];
+    if (carry) {
+      const co = await carryOverFor(client, id, from);
+      adjustments = co.adjustments;
+      try {
+        if (advanceError) throw advanceError;
+        const b = writeBatch(db);
+        b.set(doc(db, 'advanceInvoices', id), {
+          client, from, to, madeOn: dayKey(new Date(), BUSINESS_TZ), dueDate: $('invDue').value, lines, adjustments,
+          madeBy: me.email, madeAt: serverTimestamp(),
+        });
+        for (const rid of co.adjusted) b.update(doc(db, 'advanceInvoices', rid), { adjustedIn: id });
+        await b.commit();
+      } catch (err) {
+        notes.push(`This invoice could not be saved (${err.message}), so the next invoice can't adjust it. `
+          + 'Check that the advanceInvoices rule is in Firestore (see the note under Client invoices), then make it again.');
+      }
+      if (co.notOver.length) {
+        notes.push(`Not adjusted yet: ${co.notOver.map((r) => rangeText(r.from, r.to)).join(', ')} is not over, so its differences go on the next advance invoice made after it ends.`);
+      }
+    }
     openDocument(invoiceHtml({
       clientName: client, periodStart: from, periodEnd: to, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: new Date(`${$('invDue').value}T00:00`),
-      lines: lines.filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name)), signatureUrl, advance: true,
-    }));
-  } catch (err) { showError(err); }
+      lines, adjustments, signatureUrl, advance: true,
+    }), w);
+    if (notes.length) alert(notes.join('\n\n'));
+  } catch (err) { w.close(); showError(err); }
 };
 
 // ---------- VA rates per client ----------
