@@ -11,7 +11,7 @@ import { downloadText } from './ui.js?v=14';
 const COLLECTIONS = [
   'allowed', 'requests', 'profiles', 'bank', 'prefs', 'status', 'entries', 'deletedShifts', 'payslips',
   'leaveRequests', 'overtime', 'coeRequests', 'holidays', 'birthdays', 'announcements', 'announcementMedia',
-  'comments', 'files', 'fileData', 'settings',
+  'comments', 'files', 'fileData', 'settings', 'advanceInvoices',
 ];
 // Records keyed by a person's email: if listing the whole collection is blocked, each one is read by email.
 const BY_EMAIL = ['profiles', 'bank', 'prefs', 'status'];

@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css?v=34">
-  <script type="module" src="app.js?v=100"></script>
+  <script type="module" src="app.js?v=101"></script>
 </head>
 <body>
   <header class="topbar">
@@ -424,6 +424,7 @@
             </form>
             <p class="muted">One line per VA with their total hours for the cut-off, at each VA's USD rate below. Weekday US holidays the VA did not work are billed as a full shift, the same as on their payslip.</p>
             <p class="muted"><b>Advance invoice</b> (e.g. SOS Care Now): pick the client, click <b>Next pay period</b>, then <b>Download advance invoice</b>. It bills each active VA's scheduled hours before the period is worked: every Monday to Friday times a full shift (usually 8 hours), leaving out approved leave. Differences from the hours actually worked go on the next invoice.</p>
+            <p class="muted"><b>SOS Care Now carry-over:</b> each SOS Care Now advance invoice is saved. Once its period is over, the next advance invoice adds an <b>Adjustment</b> line per VA: hours actually worked minus hours billed in advance (absences take hours off, approved overtime adds them). Each period is adjusted only once. Making the same period again asks whether to remake it or open the saved copy.</p>
           </div>
           <div class="card">
             <h2>VA rates per client (USD)</h2>
