@@ -232,7 +232,7 @@ ${footer}`);
 // advance: true for an invoice sent before the period, billing each VA's scheduled hours (see the advance invoice in admin.js).
 // adjustments: [{name, position, usdRate, hours, periodStart, periodEnd}] on an advance invoice: hours actually worked
 // minus hours billed in advance for an earlier period (negative for absences), listed under the regular lines.
-export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, dueDate, lines, signatureUrl, advance = false, adjustments = [] }) {
+export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, dueDate, lines, signatureUrl, advance = false, adjustments = [], invoiceNo = '' }) {
   const cutOff = periodText(periodStart, periodEnd);
   const row = (l, period) => `<tr><td>${esc(l.name)}</td><td>${esc(l.position || '')}</td><td class="num">${esc(formatUsd(l.usdRate))}</td>
       <td>${esc(period)}</td><td class="num">${l.hours.toFixed(2)}</td><td class="num">${esc(formatUsd(round3(l.hours * l.usdRate)))}</td></tr>`;
@@ -241,11 +241,13 @@ export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, d
   const all = [...lines, ...adjustments];
   const hours = round2(all.reduce((s, l) => s + l.hours, 0));
   const amount = round3(all.reduce((s, l) => s + round3(l.hours * l.usdRate), 0));
-  const title = invoiceFileName(clientName, periodStart, periodEnd).replace(' Invoice - ', advance ? ' Advance Invoice - ' : ' Invoice - ');
+  const kind = `${advance ? ' Advance' : ''} Invoice${invoiceNo ? ` ${invoiceNo}` : ''} - `;
+  const title = invoiceFileName(clientName, periodStart, periodEnd).replace(' Invoice - ', kind);
   return page(title, `
 <img class="logo" src="${asset('logo-transparent.png')}" alt="Clovers Virtual Assistance">
 ${advance ? '<h1>ADVANCE INVOICE</h1>' : ''}
 <table class="meta" style="margin-top:24px;width:100%">
+${invoiceNo ? `<tr><td class="label">Invoice no. :</td><td>${esc(invoiceNo)}</td><td></td></tr>` : ''}
   <tr><td class="label">Invoice date :</td><td>${esc(longDate(invoiceDate))}</td><td class="label">Bill to</td></tr>
   <tr><td class="label">Due date :</td><td>${esc(longDate(dueDate))}</td><td>${esc(clientName)}</td></tr>
   <tr><td class="label">${advance ? 'Service period :' : 'Cut-off :'}</td><td>${esc(cutOff)}</td><td></td></tr>
