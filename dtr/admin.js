@@ -1474,9 +1474,11 @@ async function workedInvoiceLines(client, from, to) {
   }).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-// Invoice numbers (asked for 12/18/2026): INV-<year>-0001, counting up through the year, for regular and advance
-// invoices. A number belongs to one invoice (kind + client + period), so downloading the same invoice again shows the
-// same number. Kept in settings/invoiceNumbers: last = { year: last number used }, issued = { invoice key: number }.
+// Invoice numbers (asked for 12/18/2026): INV-<year>-<number>, e.g. INV-2026-0001, for regular and advance invoices.
+// The number NEVER restarts or changes: it keeps counting up across years, and only the year part follows the date the
+// invoice is first made (INV-2026-0005 is followed by INV-2027-0006). The owner asked for this; don't reset it.
+// A number belongs to one invoice (kind + client + period), so downloading the same invoice again shows the same number.
+// Kept in settings/invoiceNumbers: counter = last number used, issued = { invoice key: full invoice number }.
 const INVOICE_NUMBERS_DOC = () => doc(db, 'settings', 'invoiceNumbers');
 const clientSlug = (client) => client.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
 async function invoiceNumberFor(kind, client, from, to) {
@@ -1486,9 +1488,9 @@ async function invoiceNumberFor(kind, client, from, to) {
     const data = snap.exists() ? snap.data() : {};
     if (data.issued?.[key]) return data.issued[key];
     const year = String(calendarToday(BUSINESS_TZ).getFullYear());
-    const n = (data.last?.[year] ?? 0) + 1;
+    const n = (Number(data.counter) || 0) + 1;
     const number = `INV-${year}-${String(n).padStart(4, '0')}`;
-    t.set(INVOICE_NUMBERS_DOC(), { last: { [year]: n }, issued: { [key]: number } }, { merge: true });
+    t.set(INVOICE_NUMBERS_DOC(), { counter: n, issued: { [key]: number } }, { merge: true });
     return number;
   });
 }
