@@ -97,6 +97,7 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0; tex
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--leaf); outline-offset: 2px; }
 input, select { font: inherit; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); max-width: 100%; }
 td input { width: 7em; }
+td input.wide { width: 14em; }
 label { display: inline-flex; flex-direction: column; gap: 2px; font-size: .85rem; color: var(--muted); }
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 12px; }
 .center-row { justify-content: center; }

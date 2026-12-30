@@ -6,7 +6,7 @@ import {
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
 } from './clients.js?v=17';
-import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=47';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=48';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=3';
@@ -16,7 +16,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=49';
+import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=50';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -1571,7 +1571,8 @@ async function carryOverFor(client, id, from) {
   const adjustments = [];
   for (const r of ready) {
     const worked = new Map((await workedInvoiceLines(client, r.from, r.to)).map((l) => [l.email, l]));
-    const billed = new Map((r.lines ?? []).map((l) => [l.email, l]));
+    // Lines added by hand (no VA email) are not compared with hours worked.
+    const billed = new Map((r.lines ?? []).filter((l) => l.email).map((l) => [l.email, l]));
     for (const email of new Set([...billed.keys(), ...worked.keys()])) {
       const b = billed.get(email); const w = worked.get(email);
       const hours = round2((w?.hours ?? 0) - (b?.hours ?? 0));
@@ -1582,6 +1583,19 @@ async function carryOverFor(client, id, from) {
   }
   adjustments.sort((a, b) => a.periodStart.localeCompare(b.periodStart) || a.name.localeCompare(b.name));
   return { adjustments, adjusted: ready.map((r) => r.id), notOver: earlier.filter((r) => r.to >= today) };
+}
+
+// Each active VA of the client with their scheduled hours in from..to (0 if on leave throughout), sorted by name.
+async function scheduledLines(client, from, to) {
+  const jobs = allJobs().filter((j) => j.clientName === client && j.active !== false && j.role !== 'admin'); // admins are never billed
+  return (await Promise.all(jobs.map(async (job) => {
+    const off = new Set([...(await leaveDaysFor(job.email, from, to)).map((l) => l.day), ...job.noHolidayPay]);
+    let days = 0;
+    for (let day = from; day <= to; day = nextDay(day)) {
+      if (isWeekday(day) && !off.has(day) && !(job.startDate && day < job.startDate)) days += 1;
+    }
+    return { email: job.email, hours: days * job.dayHours, name: job.name, position: job.position || '', usdRate: clientRateOf(job.key) };
+  }))).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 // The tab is opened right at the click (before anything is loaded) so pop-up blockers allow it.
@@ -1612,15 +1626,7 @@ $('invAdvance').onclick = async () => {
   w.document.write('<p style="font-family:sans-serif">Preparing the invoice…</p>');
   const notes = [];
   try {
-    const jobs = allJobs().filter((j) => j.clientName === client && j.active !== false && j.role !== 'admin'); // admins are never billed
-    const lines = (await Promise.all(jobs.map(async (job) => {
-      const off = new Set([...(await leaveDaysFor(job.email, from, to)).map((l) => l.day), ...job.noHolidayPay]);
-      let days = 0;
-      for (let day = from; day <= to; day = nextDay(day)) {
-        if (isWeekday(day) && !off.has(day) && !(job.startDate && day < job.startDate)) days += 1;
-      }
-      return { email: job.email, hours: days * job.dayHours, name: job.name, position: job.position || '', usdRate: clientRateOf(job.key) };
-    }))).filter((l) => l.hours > 0).sort((a, b) => a.name.localeCompare(b.name));
+    const lines = (await scheduledLines(client, from, to)).filter((l) => l.hours > 0);
     let adjustments = [];
     if (carry) {
       const co = await carryOverFor(client, id, from);
@@ -1648,6 +1654,137 @@ $('invAdvance').onclick = async () => {
     }), w);
     if (notes.length) alert(notes.join('\n\n'));
   } catch (err) { w.close(); showError(err); }
+};
+
+// ---------- Manual advance invoice ----------
+// An extra way to make an advance invoice (asked for 12/30/2026); "Download advance invoice" above works as before.
+// Starts from the scheduled hours (or, for SOS Care Now, the invoice already saved for those dates) and every line can be
+// changed. Lines are saved with manual: true. It is the same advance invoice for that client and dates, so it shares its
+// invoice number, and for SOS Care Now its saved record and carry-over.
+let manual = null; // { client, from, to, id, carry, rows: [{ email, name, position, hours, usdRate, flat }], co }
+
+const manualTotal = () => round3([...manual.rows, ...manual.co.adjustments]
+  .reduce((sum, l) => sum + (l.flat ? round3(l.usdRate) : round3(l.hours * l.usdRate)), 0));
+
+function renderManual() {
+  const totals = () => { $('manTotal').textContent = `Total: ${formatUsd(manualTotal())}`; };
+  const lineTotal = (l) => formatUsd(round3(l.flat ? l.usdRate : l.hours * l.usdRate));
+  $('manRows').replaceChildren(...manual.rows.map((l) => {
+    const total = numCell(lineTotal(l));
+    const text = (key, label, props = {}) => {
+      const input = el('input', { value: l[key], className: 'wide', ariaLabel: label, maxLength: 120, ...props });
+      input.oninput = () => { l[key] = input.value; };
+      return input;
+    };
+    const number = (key, label, min) => {
+      const input = el('input', { type: 'number', step: 'any', min, required: true, value: l[key], ariaLabel: `${label}, ${l.name || 'new line'}` });
+      input.oninput = () => { l[key] = Number(input.value) || 0; total.textContent = lineTotal(l); totals(); };
+      return input;
+    };
+    const remove = el('button', { type: 'button', className: 'danger', textContent: 'Remove', ariaLabel: `Remove ${l.name || 'line'}` });
+    remove.onclick = () => { manual.rows = manual.rows.filter((x) => x !== l); renderManual(); };
+    return el('tr', {},
+      l.email ? cell(l.name) : cell(text('name', 'Name or description', { required: true, placeholder: l.flat ? 'e.g. Setup fee' : 'Name or description' })),
+      l.email ? cell(l.position) : cell(text('position', 'Position or note', { placeholder: 'Optional' })),
+      l.flat ? cell('One-time') : cell(number('hours', 'Hours', '0')),
+      cell(number('usdRate', l.flat ? 'Amount in USD' : 'USD per hour', l.flat ? '' : '0')), total, cell(remove));
+  }), ...manual.co.adjustments.map((l) => el('tr', {}, cell(l.name),
+    cell(`Adjustment: ${rangeText(l.periodStart, l.periodEnd)}`), cell(l.hours.toFixed(2)), cell(formatUsd(l.usdRate)), numCell(lineTotal(l)), cell('Automatic'))));
+  totals();
+}
+
+$('invManual').onclick = async () => {
+  if (!$('invForm').reportValidity()) return;
+  const client = $('invClient').value;
+  const from = $('invFrom').value; const to = $('invTo').value;
+  if (!client) { alert('Assign a client to a VA first (Employee demographics > Edit).'); return; }
+  if (to < from) { alert('"To" must be on or after "From".'); return; }
+  const carry = CARRIES_OVER.test(client);
+  const id = advanceId(client, from, to);
+  const saved = carry ? advanceSaved.get(id) : null;
+  if (saved?.adjustedIn) {
+    alert(`The advance invoice for ${rangeText(from, to)} can't be changed: its differences are already on a later invoice. Use "Download advance invoice" to open the saved one.`);
+    return;
+  }
+  if (manual && !confirm('Start the manual invoice again? What you typed in it will be cleared.')) return;
+  $('invManual').disabled = true;
+  try {
+    const scheduled = await scheduledLines(client, from, to);
+    const start = saved?.lines ?? scheduled;
+    // Active VAs missing from a saved invoice are listed with 0 hours, so they can be added back.
+    const rows = [...start, ...(saved ? scheduled.filter((s) => !start.some((l) => l.email === s.email)).map((s) => ({ ...s, hours: 0 })) : [])]
+      .map((l) => ({ email: l.email ?? '', name: l.name, position: l.position ?? '', hours: l.hours, usdRate: l.usdRate, flat: !!l.flat }));
+    const co = carry ? await carryOverFor(client, id, from) : { adjustments: [], adjusted: [], notOver: [] };
+    manual = { client, from, to, id, carry, rows, co };
+    $('manTitle').textContent = `${client}, ${rangeText(from, to)}`;
+    $('manDue').value = saved?.dueDate ?? $('invDue').value;
+    $('manNote').textContent = saved ? 'Started from the advance invoice already saved for these dates.' : '';
+    show('manCarryNote', carry);
+    renderManual();
+    show('manCard');
+    $('manCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (err) { showError(err); } finally { $('invManual').disabled = false; }
+};
+
+const addManualLine = (flat) => {
+  manual.rows.push({ email: '', name: '', position: '', hours: flat ? 1 : 0, usdRate: 0, flat });
+  renderManual();
+  $('manRows').children[manual.rows.length - 1].querySelector('input').focus();
+};
+$('manAddHours').onclick = () => addManualLine(false);
+$('manAddFee').onclick = () => addManualLine(true);
+$('manClose').onclick = () => {
+  if (!confirm('Close the manual invoice? What you typed in it will be cleared.')) return;
+  manual = null;
+  show('manCard', false);
+};
+
+$('manForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const { client, from, to, id, carry, co } = manual;
+  // Lines with no hours are left off. Only added lines have no email.
+  const lines = manual.rows.filter((l) => l.flat || l.hours > 0).map((l) => ({
+    ...(l.email ? { email: l.email } : {}), name: l.name.trim(), position: l.position.trim(), hours: l.hours, usdRate: l.usdRate,
+    manual: true, ...(l.flat ? { flat: true } : {}),
+  }));
+  if (!lines.length) { alert('Add at least one line with hours or an amount.'); return; }
+  if (lines.some((l) => !l.name)) { alert('Type a name or description on every line you added.'); return; }
+  const noRate = lines.filter((l) => !l.usdRate).map((l) => l.name);
+  if (noRate.length && !confirm(`No rate or amount for ${noRate.join(', ')}, so they are billed at $0. Continue?`)) return;
+  const saved = carry ? advanceSaved.get(id) : null;
+  if (saved?.adjustedIn || co.adjusted.some((rid) => ![undefined, null, '', id].includes(advanceSaved.get(rid)?.adjustedIn))) {
+    alert('Another advance invoice was made in the meantime that this one depends on. Click "Make advance invoice manually" again to start from the latest figures.');
+    return;
+  }
+  if (saved && !confirm(`An advance invoice for ${client}, ${rangeText(from, to)}, is already saved. Replace it with this one?`)) return;
+  const dueDate = $('manDue').value;
+  const w = window.open('', '_blank');
+  if (!w) { showError({ message: 'Your browser blocked the new tab. Allow pop-ups for this site and try again.' }); return; }
+  w.document.write('<p style="font-family:sans-serif">Preparing the invoice…</p>');
+  const button = $('manDownload');
+  button.disabled = true;
+  try {
+    let note = '';
+    if (carry) {
+      try {
+        if (advanceError) throw advanceError;
+        const b = writeBatch(db);
+        b.set(doc(db, 'advanceInvoices', id), {
+          client, from, to, madeOn: dayKey(new Date(), BUSINESS_TZ), dueDate, lines, adjustments: co.adjustments,
+          madeBy: me.email, madeAt: serverTimestamp(),
+        });
+        for (const rid of co.adjusted) b.update(doc(db, 'advanceInvoices', rid), { adjustedIn: id });
+        await b.commit();
+      } catch (err) {
+        note = `This invoice could not be saved (${err.message}), so the next invoice can't adjust it. Check that the advanceInvoices rule is in Firestore, then download it again.`;
+      }
+    }
+    openDocument(invoiceHtml({
+      clientName: client, periodStart: from, periodEnd: to, invoiceDate: calendarToday(BUSINESS_TZ), dueDate: fromDayText(dueDate),
+      lines, adjustments: co.adjustments, signatureUrl, advance: true, invoiceNo: await numberOrWarn('adv', client, from, to),
+    }), w);
+    if (note) alert(note);
+  } catch (err) { w.close(); showError(err); } finally { button.disabled = false; }
 };
 
 // ---------- VA rates per client ----------

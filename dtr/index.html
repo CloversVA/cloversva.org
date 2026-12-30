@@ -9,8 +9,8 @@
   <link rel="apple-touch-icon" href="/images/favicon/apple-touch-icon.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=34">
-  <script type="module" src="app.js?v=103"></script>
+  <link rel="stylesheet" href="style.css?v=35">
+  <script type="module" src="app.js?v=104"></script>
 </head>
 <body>
   <header class="topbar">
@@ -421,10 +421,31 @@
               <label>Due date <input type="date" id="invDue" required></label>
               <button class="primary">Download invoice</button>
               <button type="button" id="invAdvance">Download advance invoice</button>
+              <button type="button" id="invManual">Make advance invoice manually</button>
             </form>
             <p class="muted">One line per VA with their total hours for the cut-off, at each VA's USD rate below. Weekday US holidays the VA did not work are billed as a full shift, the same as on their payslip. Each invoice gets a number (INV-2026-0001, INV-2026-0002…). The number keeps counting and never restarts; only the year changes (e.g. INV-2026-0040 then INV-2027-0041); downloading the same client and dates again keeps the same number.</p>
             <p class="muted"><b>Advance invoice</b> (e.g. SOS Care Now): pick the client, click <b>Next pay period</b>, then <b>Download advance invoice</b>. It bills each active VA's scheduled hours before the period is worked: every Monday to Friday times a full shift (usually 8 hours), leaving out approved leave. Differences from the hours actually worked go on the next invoice.</p>
             <p class="muted"><b>SOS Care Now carry-over:</b> each SOS Care Now advance invoice is saved. Once its period is over, the next advance invoice adds an <b>Adjustment</b> line per VA: hours actually worked minus hours billed in advance (absences take hours off, approved overtime adds them). Each period is adjusted only once. Making the same period again asks whether to remake it or open the saved copy.</p>
+          </div>
+          <div class="card" id="manCard" hidden>
+            <h2>Manual advance invoice</h2>
+            <p><strong id="manTitle"></strong> <span id="manNote" class="muted"></span></p>
+            <p class="muted">Starts with each VA's scheduled hours. Change any hours or rate, remove a line, or add your own. Changes are for this invoice only; saved VA rates stay the same. Lines with 0 hours are left off. For a discount, add a one-time amount with a minus sign.</p>
+            <p id="manCarryNote" class="muted" hidden><b>SOS Care Now:</b> the hours here are saved and compared with the hours actually worked on a later advance invoice. For a VA's extra hours (such as weekends), change that VA's own hours: lines you add yourself are never adjusted later. A VA you remove is billed later for any hours they work.</p>
+            <form id="manForm">
+              <div class="scroll"><table>
+                <thead><tr><th>Name</th><th>Position</th><th>Hours</th><th>USD/hr or amount</th><th class="num">Total</th><th></th></tr></thead>
+                <tbody id="manRows"></tbody>
+              </table></div>
+              <p id="manTotal" class="total"></p>
+              <div class="row">
+                <button type="button" id="manAddHours">Add line with hours</button>
+                <button type="button" id="manAddFee">Add one-time amount</button>
+                <label>Due date <input type="date" id="manDue" required></label>
+                <button class="primary" id="manDownload">Download manual advance invoice</button>
+                <button type="button" id="manClose">Close</button>
+              </div>
+            </form>
           </div>
           <div class="card">
             <h2>VA rates per client (USD)</h2>

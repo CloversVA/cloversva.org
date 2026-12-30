@@ -240,15 +240,19 @@ ${footer}`);
 // advance: true for an invoice sent before the period, billing each VA's scheduled hours (see the advance invoice in admin.js).
 // adjustments: [{name, position, usdRate, hours, periodStart, periodEnd}] on an advance invoice: hours actually worked
 // minus hours billed in advance for an earlier period (negative for absences), listed under the regular lines.
+// Lines made by hand (manual advance invoice) have manual: true, so the notes don't say the hours are the schedule.
+// flat: true is a one-time amount: usdRate is the whole amount, and no rate or hours are shown.
 export function invoiceHtml({ clientName, periodStart, periodEnd, invoiceDate, dueDate, lines, signatureUrl, advance = false, adjustments = [], invoiceNo = '' }) {
   const cutOff = periodText(periodStart, periodEnd);
-  const row = (l, period) => `<tr><td>${esc(l.name)}</td><td>${esc(l.position || '')}</td><td class="num">${esc(formatUsd(l.usdRate))}</td>
-      <td>${esc(period)}</td><td class="num">${l.hours.toFixed(2)}</td><td class="num">${esc(formatUsd(round3(l.hours * l.usdRate)))}</td></tr>`;
+  const totalOf = (l) => (l.flat ? round3(l.usdRate) : round3(l.hours * l.usdRate));
+  const manual = lines.some((l) => l.manual);
+  const row = (l, period) => `<tr><td>${esc(l.name)}</td><td>${esc(l.position || '')}</td><td class="num">${l.flat ? '-' : esc(formatUsd(l.usdRate))}</td>
+      <td>${esc(period)}</td><td class="num">${l.flat ? '-' : l.hours.toFixed(2)}</td><td class="num">${esc(formatUsd(totalOf(l)))}</td></tr>`;
   const rows = lines.map((l) => row(l, cutOff)).join('');
   const adjRows = adjustments.map((l) => row(l, `Adjustment: ${rangeText(l.periodStart, l.periodEnd)}`)).join('');
   const all = [...lines, ...adjustments];
-  const hours = round2(all.reduce((s, l) => s + l.hours, 0));
-  const amount = round3(all.reduce((s, l) => s + round3(l.hours * l.usdRate), 0));
+  const hours = round2(all.reduce((s, l) => s + (l.flat ? 0 : l.hours), 0));
+  const amount = round3(all.reduce((s, l) => s + totalOf(l), 0));
   const kind = `${advance ? ' Advance' : ''} Invoice${invoiceNo ? ` ${invoiceNo}` : ''} - `;
   const title = invoiceFileName(clientName, periodStart, periodEnd).replace(' Invoice - ', kind);
   return page(title, `
@@ -261,12 +265,12 @@ ${invoiceNo ? `<tr><td class="label">Invoice no. :</td><td>${esc(invoiceNo)}</td
   <tr><td class="label">${advance ? 'Service period :' : 'Cut-off :'}</td><td>${esc(cutOff)}</td><td></td></tr>
 </table>
 <table class="grid">
-  <thead><tr><th>Name</th><th>Position</th><th class="num">Rate ($)</th><th>${advance ? 'Service period' : 'Cut-off period'}</th><th class="num">${advance ? (adjRows ? 'Hours' : 'Scheduled hrs.') : 'Total hrs.'}</th><th class="num">Total ($)</th></tr></thead>
+  <thead><tr><th>Name</th><th>Position</th><th class="num">Rate ($)</th><th>${advance ? 'Service period' : 'Cut-off period'}</th><th class="num">${advance ? (adjRows || manual ? 'Hours' : 'Scheduled hrs.') : 'Total hrs.'}</th><th class="num">Total ($)</th></tr></thead>
   <tbody>${rows + adjRows || '<tr><td colspan="6">No hours in this period.</td></tr>'}</tbody>
   <tfoot><tr><td colspan="4">TOTAL</td><td class="num">${hours.toFixed(2)}</td><td class="num">${esc(formatUsd(amount))}</td></tr></tfoot>
 </table>
-${advance ? `<p>This invoice is billed in advance for the service period above. Hours are each VA's scheduled shifts
-(Monday to Friday, a full shift a day, approved leave left out). Any difference from the hours actually worked (unpaid
+${advance ? `<p>This invoice is billed in advance for the service period above.${manual ? '' : ` Hours are each VA's scheduled shifts
+(Monday to Friday, a full shift a day, approved leave left out).`} Any difference from the hours actually worked (unpaid
 leave, absences or approved overtime) will be adjusted on the next invoice.</p>` : ''}
 ${adjRows ? `<p>Adjustment lines are the difference between the hours billed in advance for an earlier service period
 and the hours actually worked in it: a negative number is a credit (absences, unpaid leave), a positive one is extra
