@@ -6,7 +6,7 @@ import {
 import {
   emailOfKey, isSchedulePeriod, jobForClient, jobsForShift, jobsOf, sharesShifts, newJobId, payScheduleOf, schedulePeriods, timeZoneOf, withJobChanges,
 } from './clients.js?v=17';
-import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=46';
+import { clientPayrollHtml, coeHtml, copyFileName, invoiceHtml, payslipDays, payslipHtml, rangeText, timesheetHtml } from './docs.js?v=47';
 import { setFileAudience, startAdminFiles } from './files.js?v=14';
 import { downloadPdfZip, safeFileName } from './pdfzip.js?v=1';
 import { downloadBackup } from './backup.js?v=3';
@@ -16,7 +16,7 @@ import {
   paidMs, payFor, periodRange, periodsOverlap, round2, round3, rowsToCsv, shiftRows, sortShifts, summarize, totalsRows,
   zonedToDate,
 } from './report.js?v=15';
-import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=48';
+import { leaveDaysFor, payslipDayInfo, refreshLeave, startAdminRequests } from './requests.js?v=49';
 import {
   $, asDate, cell, downloadText, el, fmt, fmtDay, fmtWeekday, fromDateTimeInput, loadXlsx, numCell, openDocument, show, showError,
   toDateInput, toDateTimeInput,
@@ -863,6 +863,11 @@ function payWithHolidays(allShifts, rate, job, allHolidays, { tz, from, to }) {
   const hours = round2(days.reduce((sum, d) => sum + d.hours, 0));
   return { hours, amount: round2(hours * rate), days };
 }
+// Blank weekend days an admin removed from a payslip's day list, kept when its hours are recounted (unless now worked).
+function keepRemovedDays(slip, days) {
+  const worked = new Set(days.map((d) => d.day));
+  return [...days, ...(slip.days ?? []).filter((d) => d.off && !worked.has(d.day))].sort((a, b) => a.day.localeCompare(b.day));
+}
 const endDateOf = (slip) => (vas.get(slip.email)?.active === false ? vas.get(slip.email)?.endDate ?? '' : '');
 const lateHoursOf = (slip) => jobByKey(slipKey(slip))?.lateHours ?? 8; // fewer hours than this on a weekday = late log-in tag
 
@@ -1054,12 +1059,31 @@ function payrollRow(slip, bank) {
       }
       return [];
     };
+    // Weekends with no clock-in are listed with no hours; ones not needed are removed here. Pay never changes.
+    const setDays = async (days, button) => {
+      button.disabled = true;
+      try {
+        await updateDoc(slipRef(slip), { days, ...stamp() });
+        slip.days = days;
+        await loadDays();
+      } catch (err) { button.disabled = false; showError(err); }
+    };
+    const removeWeekends = (days, button) => setDays([...(slip.days ?? []), ...days.map((day) => ({ day, hours: 0, off: true }))]
+      .sort((a, b) => a.day.localeCompare(b.day)), button);
+    const weekendButton = (x) => (x.blankWeekend
+      ? [' ', btn('Remove', { ariaLabel: `Remove ${fmtWeekday(x.day)}`, onclick: (e) => removeWeekends([x.day], e.currentTarget) })] : []);
+    const blankWeekends = list.filter((x) => x.blankWeekend).map((x) => x.day);
+    const weekendTools = [
+      ...(blankWeekends.length > 1 ? [btn('Remove all blank weekends', { onclick: (e) => removeWeekends(blankWeekends, e.currentTarget) })] : []),
+      ...(slip.days?.some((d) => d.off) ? [btn('Put back removed weekends', { onclick: (e) => setDays(slip.days.filter((d) => !d.off), e.currentTarget) })] : []),
+    ];
     const items = list.map((x) => el('li', { className: x.kind ?? '' },
       `${fmtWeekday(x.day)}: ${x.hours ? hmFromHours(x.hours) : '-'}`,
-      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : []), ...holidayButton(x)));
+      ...(x.tag ? [' ', el('span', { className: 'day-tag', textContent: x.tag })] : []), ...holidayButton(x), ...weekendButton(x)));
     dayBox.replaceChildren(
       ...(slip.days?.length ? [] : [el('p', { className: 'muted', textContent: 'No daily breakdown saved for this payslip. Click "Recount hours" at the top to add it.' })]),
       ...(items.length ? [el('ul', {}, ...items)] : []),
+      ...(weekendTools.length ? [el('div', { className: 'row' }, ...weekendTools)] : []),
       ...(absent ? [el('p', { className: 'muted', textContent: `No clock-in: ${absent} day${absent === 1 ? '' : 's'}. Not counted in the hours or amount.` })] : []));
   };
   const details = btn('Details', { ariaExpanded: 'false' });
@@ -1265,7 +1289,7 @@ $('payRecountBtn').onclick = async () => {
       const rate = jobByKey(slipKey(slip))?.phpRate || slip.phpRate || 0; // the VA's current PHP rate (Employee demographics)
       const { hours, amount, days } = payWithHolidays(theirs, rate, jobByKey(slipKey(slip)), holidays,
         { tz: timeZone, from: slip.periodStart, to: slip.periodEnd });
-      b.set(slipRef(slip), { ...slipFields(slip), phpRate: rate, hours, amount, days, ...stamp() });
+      b.set(slipRef(slip), { ...slipFields(slip), phpRate: rate, hours, amount, days: keepRemovedDays(slip, days), ...stamp() });
       changed += 1;
     }
     if (changed) await b.commit();

@@ -100,13 +100,16 @@ const footer = footerFor(COMPANY.email);
 // - approved leave/absence days get their request's tag;
 // - paid US holidays (saved on the payslip's days with holiday: name) are tagged "Paid US holiday";
 // - any other weekday with no clock-in is tagged "No clock-in", or "Holiday" if it is on the holiday list.
+// - a Saturday or Sunday with no clock-in is listed as "Weekend" with no hours, unless an admin removed it in
+//   VA invoices > Details (saved on the payslip's days as { day, hours: 0, off: true }). It is never counted as an absence.
 // Weekdays before the VA's start date are tagged "Before start date"; days after yesterday (Eastern Time) are not marked. Payslips with typed-in hours
 // (no daily breakdown) only show leave days, since there is nothing to compare against.
 // payslipDays returns the tagged day list (also used by the Details list in VA invoices); dailyTable prints it.
 const FULL_DAY_HOURS = 8;
 
 export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', endDate = '', lateHours = FULL_DAY_HOURS } = {}) {
-  const rows = new Map((slip.days ?? []).map((x) => [x.day, x.holiday
+  const removed = new Set((slip.days ?? []).filter((x) => x.off).map((x) => x.day));
+  const rows = new Map((slip.days ?? []).filter((x) => !x.off).map((x) => [x.day, x.holiday
     ? { hours: x.hours, tag: `Paid US holiday: ${x.holiday}`, kind: 'leave', paidHoliday: true }
     : x.note ? { hours: x.hours, tag: x.note, kind: 'leave' } : { hours: x.hours, tag: '' }]));
   for (const l of leaves) rows.set(l.day, { hours: rows.get(l.day)?.hours ?? 0, tag: l.label, kind: 'leave' });
@@ -117,7 +120,12 @@ export function payslipDays(slip, { leaves = [], holidays = [], startDate = '', 
     const holidayOn = new Map(holidays.map((h) => [h.day, h.name]));
     for (let day = slip.periodStart; day <= slip.periodEnd && day < today; day = nextDay(day)) {
       const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
-      if (weekday === 0 || weekday === 6 || rows.has(day)) continue;
+      if (rows.has(day)) continue;
+      if (weekday === 0 || weekday === 6) {
+        const employed = !(startDate && day < startDate) && !(endDate && day > endDate);
+        if (employed && !removed.has(day)) rows.set(day, { hours: 0, tag: 'Weekend', kind: 'before', blankWeekend: true });
+        continue;
+      }
       if (startDate && day < startDate) { rows.set(day, { hours: 0, tag: 'Before start date', kind: 'before' }); continue; }
       if (endDate && day > endDate) { rows.set(day, { hours: 0, tag: 'After last day', kind: 'before' }); continue; }
       if (holidayOn.has(day)) { rows.set(day, { hours: 0, tag: `Holiday: ${holidayOn.get(day)}`, kind: 'leave' }); holidayCount += 1; }
